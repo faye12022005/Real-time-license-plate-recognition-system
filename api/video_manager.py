@@ -35,8 +35,8 @@ class VideoUploadOptions:
     """Processing options for an uploaded video."""
 
     save_db: bool = False
-    ocr_mode: str = "hybrid"
-    stride: int = 1
+    ocr_mode: str = settings.VIDEO_DEFAULT_OCR_MODE
+    stride: int = settings.VIDEO_DEFAULT_STRIDE
     min_votes: int = settings.MIN_PLATE_VOTES
 
 

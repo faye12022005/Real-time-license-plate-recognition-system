@@ -77,6 +77,7 @@ class TrackState:
     first_pts_ms: int = 0
     last_pts_ms: int = 0
     last_frame_index: int = 0
+    last_ocr_frame: int = -10**9
     emitted: bool = False
     vehicle_type: str = "car"
     plate_type: str = "white"
@@ -128,6 +129,7 @@ class ALPRPipeline:
         imgsz: int = settings.IMAGE_SIZE,
         device: Optional[str] = None,
         stride: int = settings.FRAME_STRIDE,
+        ocr_interval: int = settings.OCR_FRAME_INTERVAL,
         min_votes: int = settings.MIN_PLATE_VOTES,
         high_confidence_accept: float = settings.HIGH_CONFIDENCE_ACCEPT,
         track_iou: float = settings.TRACK_IOU_THRESHOLD,
@@ -167,6 +169,7 @@ class ALPRPipeline:
         )
         self.tracker = IoUTracker(iou_threshold=track_iou, max_age=track_max_age)
         self.stride = max(1, int(stride))
+        self.ocr_interval = max(1, int(ocr_interval))
         self.min_votes = max(1, int(min_votes))
         self.high_confidence_accept = float(high_confidence_accept)
         self.save_crops = bool(save_crops)
@@ -353,6 +356,7 @@ class ALPRPipeline:
         stop_event: threading.Event | None = None,
         frame_callback: Callable[[np.ndarray], None] | None = None,
         record_callback: Callable[[list[PlateRecord]], None] | None = None,
+        plate_cooldown_seconds: float = settings.REALTIME_PLATE_COOLDOWN_SECONDS,
     ) -> ProcessingResult:
         """Process a live camera/stream and emit plate records as they are confirmed.
 
@@ -405,6 +409,7 @@ class ALPRPipeline:
         writer_failed = False
 
         states: dict[int, TrackState] = {}
+        recent_plates: dict[str, float] = {}
         records: list[PlateRecord] = []
         processed_frames = 0
         started_at = time.perf_counter()
@@ -452,6 +457,12 @@ class ALPRPipeline:
                         job=job,
                         video_source=source_url,
                         crops_dir=crops_dir,
+                    )
+                    new_records = self._suppress_recent_plates(
+                        new_records,
+                        recent_plates,
+                        time.perf_counter(),
+                        plate_cooldown_seconds,
                     )
                     if new_records:
                         records.extend(new_records)
@@ -532,6 +543,12 @@ class ALPRPipeline:
                 video_path=source_url,
                 crops_dir=crops_dir,
             )
+            final_records = self._suppress_recent_plates(
+                final_records,
+                recent_plates,
+                time.perf_counter(),
+                plate_cooldown_seconds,
+            )
             if final_records:
                 records.extend(final_records)
                 self._persist_records(repository, final_records)
@@ -575,6 +592,41 @@ class ALPRPipeline:
             results_json=results_json,
             results_csv=results_csv,
         )
+
+    @staticmethod
+    def _suppress_recent_plates(
+        records: list[PlateRecord],
+        recent_plates: dict[str, float],
+        now: float,
+        cooldown_seconds: float,
+    ) -> list[PlateRecord]:
+        """Drop records whose plate was already emitted within the cooldown window."""
+        if not records:
+            return records
+        cooldown = max(0.0, float(cooldown_seconds))
+        if cooldown <= 0:
+            return records
+
+        kept: list[PlateRecord] = []
+        for record in records:
+            plate = canonicalize_plate(record.plate_number)
+            last_seen = recent_plates.get(plate)
+            if last_seen is not None and now - last_seen < cooldown:
+                LOGGER.info(
+                    "Skipped duplicate plate %s (cooldown %.0fs remaining)",
+                    record.plate_display,
+                    cooldown - (now - last_seen),
+                )
+                continue
+            recent_plates[plate] = now
+            kept.append(record)
+
+        if len(recent_plates) > 256:
+            cutoff = now - cooldown
+            for plate, last_seen in list(recent_plates.items()):
+                if last_seen < cutoff:
+                    recent_plates.pop(plate, None)
+        return kept
 
     def _collect_realtime_records(
         self,
@@ -625,11 +677,7 @@ class ALPRPipeline:
             ),
         )
         votes = state.votes.get(plate_number, 0)
-        average_confidence = state.vote_scores.get(plate_number, 0.0) / max(1, votes)
-        return (
-            votes >= self.min_votes
-            or average_confidence >= self.high_confidence_accept
-        )
+        return votes >= self.min_votes
 
     @staticmethod
     def _persist_records(
@@ -663,6 +711,17 @@ class ALPRPipeline:
             pts_ms = int(round(frame_index / fps * 1000.0)) if fps > 0 else 0
 
         for track, detection in matches:
+            state = states.get(track.track_id)
+            if state is None:
+                state = TrackState(track_id=track.track_id, first_pts_ms=pts_ms)
+                states[track.track_id] = state
+            if state.emitted:
+                continue
+            if frame_index - state.last_ocr_frame < self.ocr_interval:
+                continue
+            state.last_ocr_frame = frame_index
+            state.last_frame_index = frame_index
+
             crop = crop_with_padding(frame, detection.bbox, pad_ratio=0.15)
             if crop.size == 0:
                 continue
@@ -675,12 +734,6 @@ class ALPRPipeline:
                     track.track_id,
                 )
                 continue
-
-            state = states.get(track.track_id)
-            if state is None:
-                state = TrackState(track_id=track.track_id, first_pts_ms=pts_ms)
-                states[track.track_id] = state
-            state.last_frame_index = frame_index
 
             crop_quality = quality_score(crop)
             combined_confidence = self._combined_confidence(detection.confidence, ocr_result)
