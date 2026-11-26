@@ -32,6 +32,7 @@ import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
 import { SafePlateImage } from "@/components/shared/SafePlateImage";
 import { CameraSettingsModal } from "@/components/camera/CameraSettingsModal";
 import { AddHttpCameraModal } from "@/components/camera/AddHttpCameraModal";
+import { CameraRecordingsButton } from "@/components/trace/CameraRecordingsButton";
 import {
   cameraStreamUrl,
   deleteConfiguredCamera,
@@ -46,6 +47,12 @@ import {
   type CameraPlateRecord,
   type CameraSession,
 } from "@/lib/cameraApi";
+import {
+  DEFAULT_CAMERA_SETTINGS,
+  loadCameraSettings,
+  saveCameraSettings,
+  type CameraSettings,
+} from "@/lib/cameraSettings";
 import type { VehicleType } from "@/types";
 
 const MAX_SELECTED_CAMERAS = 4;
@@ -71,15 +78,7 @@ function formatDuration(totalSeconds: number): string {
 export default function CameraPage() {
   // Cấu hình tham số AI & Nguồn
   const [source, setSource] = useState("0");
-  const [minVotes, setMinVotes] = useState(2);
-  const [duration, setDuration] = useState("");
-  const [stride, setStride] = useState(2);
-  const [ocrMode, setOcrMode] = useState<"hybrid" | "easyocr" | "char">("char");
-  const [saveDb, setSaveDb] = useState(false);
-  const [saveVideo, setSaveVideo] = useState(false);
-  const [streamMaxFps, setStreamMaxFps] = useState(12);
-  const [jpegQuality, setJpegQuality] = useState(80);
-  const [confidenceThreshold, setConfidenceThreshold] = useState(0.5);
+  const [cameraSettings, setCameraSettings] = useState(DEFAULT_CAMERA_SETTINGS);
   const [lanIp, setLanIp] = useState<string>("192.168.1.137");
 
   // Trạng thái phiên chạy (Hỗ trợ đa camera độc lập)
@@ -144,7 +143,8 @@ export default function CameraPage() {
           type: (c.source || "").toLowerCase().startsWith("http") ? "http" : "rtsp",
         }));
 
-        const combined = [...localList, ...configuredList];
+        const localSources = new Set(localList.map((device) => device.source));
+        const combined = [...localList, ...configuredList.filter((device) => !localSources.has(device.source))];
         setDevices(combined);
         setOsCameraNames(payload.os_names || []);
       } catch (err) {
@@ -201,6 +201,7 @@ export default function CameraPage() {
 
   // Khởi tạo
   useEffect(() => {
+    setCameraSettings(loadCameraSettings());
     void scanCameras(false);
     void refreshStatus();
     void refreshRecords();
@@ -249,17 +250,9 @@ export default function CameraPage() {
       } else {
         // Bật ngay lập tức danh sách camera đã chọn
         const res = await syncActiveCameras({
+          ...cameraSettings,
           sources: nextSelected,
-          min_votes: minVotes,
-          duration_seconds: duration ? Number(duration) : null,
-          save_db: saveDb,
-          save_video: saveVideo,
           reconnect_attempts: 10,
-          stream_max_fps: streamMaxFps,
-          jpeg_quality: jpegQuality,
-          confidence_threshold: confidenceThreshold,
-          ocr_mode: ocrMode,
-          stride,
         });
         setActive(true);
         setSession(res.session);
@@ -282,18 +275,10 @@ export default function CameraPage() {
     }
   };
 
-  // ÁP DỤNG CẤU HÌNH TỰ ĐỘNG NGAY LẬP TỨC KHI THAY ĐỔI
-  const handleConfigChange = async (updated: {
-    min_votes?: number;
-    stride?: number;
-    ocr_mode?: "hybrid" | "easyocr" | "char";
-    save_db?: boolean;
-    save_video?: boolean;
-    duration_seconds?: number | null;
-    stream_max_fps?: number;
-    jpeg_quality?: number;
-    confidence_threshold?: number;
-  }) => {
+  const handleConfigChange = async (updated: Partial<CameraSettings>) => {
+    const nextSettings = { ...cameraSettings, ...updated };
+    setCameraSettings(nextSettings);
+    saveCameraSettings(nextSettings);
     try {
       await updateLiveCameraConfig(updated);
       setStreamKey((v) => v + 1);
@@ -346,17 +331,9 @@ export default function CameraPage() {
 
     try {
       const res = await syncActiveCameras({
+        ...cameraSettings,
         sources: cleanSources,
-        min_votes: minVotes,
-        duration_seconds: duration ? Number(duration) : null,
-        save_db: saveDb,
-        save_video: saveVideo,
         reconnect_attempts: 10,
-        stream_max_fps: streamMaxFps,
-        jpeg_quality: jpegQuality,
-        confidence_threshold: confidenceThreshold,
-        ocr_mode: ocrMode,
-        stride,
       });
 
       setSession(res.session);
@@ -459,6 +436,7 @@ export default function CameraPage() {
 
           {/* Nhóm Nút Tác Vụ Trên Header */}
           <div className="flex items-center gap-2 shrink-0">
+            <CameraRecordingsButton />
             {/* DROPDOWN: Chọn Camera (Tích vào bật liền) */}
             <div className="relative" ref={cameraDropdownRef}>
               <button
@@ -670,7 +648,7 @@ export default function CameraPage() {
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   key={streamKey}
-                  src={`${cameraStreamUrl(runningSessions[0].id)}?t=${streamKey}`}
+                  src={cameraStreamUrl(runningSessions[0].id, streamKey)}
                   alt={runningSessions[0].label}
                   className="w-full h-full object-contain select-none"
                   onError={() =>
@@ -750,18 +728,18 @@ export default function CameraPage() {
 
                   {/* Nhãn phụ */}
                   <div className="flex items-center gap-2 text-[10px] font-mono text-slate-300">
-                    {saveDb && (
+                    {cameraSettings.save_db && (
                       <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-800 text-emerald-300 font-semibold">
                         <Database className="w-3 h-3" /> MySQL
                       </span>
                     )}
-                    {saveVideo && (
+                    {cameraSettings.save_video && (
                       <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-950/80 border border-blue-800 text-blue-300 font-semibold">
                         <Video className="w-3 h-3" /> Ghi MP4
                       </span>
                     )}
                     <span className="text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                      OCR: {ocrMode.toUpperCase()} · Stride {stride}
+                      OCR: {cameraSettings.ocr_mode.toUpperCase()} · Stride {cameraSettings.stride}
                     </span>
                   </div>
                 </div>
@@ -785,7 +763,7 @@ export default function CameraPage() {
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={`${cameraStreamUrl(camSession.id)}?t=${streamKey}`}
+                      src={cameraStreamUrl(camSession.id, streamKey)}
                       alt={camSession.label}
                       className="h-full w-full object-contain select-none"
                       onError={() =>
@@ -996,25 +974,8 @@ export default function CameraPage() {
           setIsAddHttpModalOpen(true);
         }}
         onDeleteConfiguredCamera={handleDeleteConfiguredCamera}
+        settings={cameraSettings}
         onConfigChange={handleConfigChange}
-        minVotes={minVotes}
-        setMinVotes={setMinVotes}
-        duration={duration}
-        setDuration={setDuration}
-        stride={stride}
-        setStride={setStride}
-        ocrMode={ocrMode}
-        setOcrMode={setOcrMode}
-        saveDb={saveDb}
-        setSaveDb={setSaveDb}
-        saveVideo={saveVideo}
-        setSaveVideo={setSaveVideo}
-        streamMaxFps={streamMaxFps}
-        setStreamMaxFps={setStreamMaxFps}
-        jpegQuality={jpegQuality}
-        setJpegQuality={setJpegQuality}
-        confidenceThreshold={confidenceThreshold}
-        setConfidenceThreshold={setConfidenceThreshold}
         isRunning={isRunning}
         busy={busy}
         onStart={handleStart}

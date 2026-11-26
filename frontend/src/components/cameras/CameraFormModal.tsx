@@ -30,6 +30,7 @@ const EMPTY_FORM: CameraInput = {
   resolution: "1920x1080",
   fps_limit: 25,
   is_active: 1,
+  parking_enabled: false,
 };
 
 const RESOLUTIONS = ["640x480", "1280x720", "1920x1080", "2560x1440", "3840x2160"];
@@ -66,6 +67,7 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
         resolution: camera.resolution,
         fps_limit: camera.fps_limit,
         is_active: camera.is_active,
+        parking_enabled: Boolean(camera.parking_enabled),
       });
     } else {
       setForm(EMPTY_FORM);
@@ -125,6 +127,7 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
       resolution: form.resolution,
       fps_limit: Math.round(form.fps_limit),
       is_active: form.is_active,
+      parking_enabled: form.parking_enabled,
     };
 
     try {
@@ -228,7 +231,11 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
                     key={type.value}
                     type="button"
                     disabled={saving}
-                    onClick={() => update("camera_type", type.value)}
+                    onClick={() => setForm((current) => ({
+                      ...current,
+                      camera_type: type.value,
+                      parking_enabled: type.value === "TWO_WAY" ? false : current.parking_enabled,
+                    }))}
                     className={`text-left p-3 rounded-xl border transition-all disabled:opacity-60 ${
                       selected
                         ? "bg-primary-light border-primary/50 shadow-xs"
@@ -339,6 +346,24 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
                 />
               </div>
             </div>
+
+            <label className="flex items-start gap-2.5 rounded-xl border border-border bg-surface-muted p-3 text-xs">
+              <input
+                type="checkbox"
+                checked={Boolean(form.parking_enabled)}
+                disabled={saving || form.camera_type === "TWO_WAY"}
+                onChange={(event) => update("parking_enabled", event.target.checked)}
+                className="mt-0.5 h-4 w-4 accent-primary"
+              />
+              <span>
+                <span className="block font-bold text-content-primary">Ghi nhận xe vào/ra bằng AI</span>
+                <span className="mt-0.5 block text-[11px] text-content-muted">
+                  {form.camera_type === "TWO_WAY"
+                    ? "Chọn một chiều làn để ghi nhận phiên gửi xe."
+                    : "Tự lưu ảnh và video AI cho lượt xe từ lần bật camera tiếp theo."}
+                </span>
+              </span>
+            </label>
 
             {/* Active switch */}
             <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-surface-muted border border-border">

@@ -36,6 +36,7 @@ def record_payload(record: PlateRecord | Mapping) -> dict:
     payload = dict(record) if isinstance(record, Mapping) else record.to_dict()
     payload["crop_image_url"] = media_url(payload.get("crop_image_url"))
     payload["video_url"] = media_url(payload.get("video_url"))
+    payload["processed_video_url"] = media_url(payload.get("processed_video_url"))
     return payload
 
 

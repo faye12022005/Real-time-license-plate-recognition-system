@@ -5,12 +5,14 @@ from __future__ import annotations
 import math
 import uuid
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime, timezone
+from hashlib import sha256
 from typing import Any, Optional
 
 from src.database.connection import connection, init_db
 from src.models import PlateRecord, VideoJob
-from src.utils.plate_validator import canonicalize_plate, format_plate, province_name
+from src.utils.plate_validator import canonicalize_plate, format_plate, is_valid_plate, province_name
 
 UPSERT_JOB_SQL = """
 INSERT INTO `jobs` (
@@ -18,8 +20,8 @@ INSERT INTO `jobs` (
     `overall_progress_pct`, `total_frames`, `processed_frames`,
     `duration_seconds`, `current_fps`, `eta_seconds`,
     `detected_plates_count`, `video_url`, `processed_video_url`, `error_message`,
-    `created_at`, `completed_at`
-) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    `created_at`, `completed_at`, `source_type`
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON DUPLICATE KEY UPDATE
     `stage` = VALUES(`stage`),
     `stage_progress_pct` = VALUES(`stage_progress_pct`),
@@ -32,7 +34,8 @@ ON DUPLICATE KEY UPDATE
     `video_url` = VALUES(`video_url`),
     `processed_video_url` = VALUES(`processed_video_url`),
     `error_message` = VALUES(`error_message`),
-    `completed_at` = VALUES(`completed_at`)
+    `completed_at` = VALUES(`completed_at`),
+    `source_type` = VALUES(`source_type`)
 """
 
 UPSERT_RECORD_SQL = """
@@ -63,6 +66,11 @@ ON DUPLICATE KEY UPDATE
     `source` = VALUES(`source`)
 """
 
+PLATE_RECORDS_WITH_JOB = """
+SELECT `plate_records`.*, `jobs`.`processed_video_url`, `jobs`.`source_type`
+FROM `plate_records` JOIN `jobs` ON `jobs`.`id` = `plate_records`.`job_id`
+"""
+
 
 def _job_params(job: VideoJob) -> tuple:
     return (
@@ -83,6 +91,7 @@ def _job_params(job: VideoJob) -> tuple:
         job.error_message,
         job.created_at,
         job.completed_at,
+        job.source_type,
     )
 
 
@@ -160,7 +169,7 @@ class PlateRepository:
         with connection(self.database) as conn:
             with conn.cursor() as cursor:
                 cursor.execute(
-                    f"SELECT * FROM `plate_records` {where} "
+                    f"{PLATE_RECORDS_WITH_JOB} {where} "
                     "ORDER BY `timestamp` DESC LIMIT %s",
                     parameters,
                 )
@@ -180,8 +189,7 @@ class PlateRepository:
         with connection(self.database) as conn:
             with conn.cursor() as cursor:
                 cursor.execute(
-                    """
-                    SELECT * FROM `plate_records`
+                    f"""{PLATE_RECORDS_WITH_JOB}
                     WHERE `plate_number` LIKE %s OR `plate_display` LIKE %s
                     ORDER BY `timestamp` ASC
                     """,
@@ -231,7 +239,7 @@ class PlateRepository:
                 cursor.execute(
                     """
                     SELECT
-                        (SELECT COUNT(*) FROM `jobs`) AS total_videos,
+                        (SELECT COUNT(*) FROM `jobs` WHERE `source_type` = 'upload') AS total_videos,
                         (SELECT COUNT(*) FROM `plate_records`) AS total_plates,
                         (SELECT COUNT(DISTINCT `plate_number`)
                          FROM `plate_records`) AS unique_plates,
@@ -277,6 +285,7 @@ def insert_video_job(data: Any) -> None:
             error_message=data.get("error_message"),
             created_at=data.get("created_at") or datetime.now(timezone.utc).isoformat(),
             completed_at=data.get("completed_at"),
+            source_type=data.get("source_type") or "upload",
         )
     else:
         return
@@ -301,7 +310,10 @@ def get_video_job(job_id: str) -> Optional[dict[str, Any]]:
 def list_video_jobs(limit: int = 100) -> list[dict[str, Any]]:
     with connection() as conn:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT * FROM `jobs` ORDER BY `created_at` DESC LIMIT %s", (limit,))
+            cursor.execute(
+                "SELECT * FROM `jobs` WHERE `source_type` = 'upload' ORDER BY `created_at` DESC LIMIT %s",
+                (limit,),
+            )
             return [dict(row) for row in cursor.fetchall()]
 
 
@@ -402,6 +414,8 @@ def delete_plate_record(record_id: str) -> bool:
 def list_cameras(
     camera_type: Optional[str] = None,
     is_active: Optional[int] = None,
+    *,
+    parking_enabled: Optional[bool] = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -411,6 +425,9 @@ def list_cameras(
     if is_active is not None:
         clauses.append("`is_active` = %s")
         params.append(int(is_active))
+    if parking_enabled is not None:
+        clauses.append("`parking_enabled` = %s")
+        params.append(int(parking_enabled))
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     with connection() as conn:
         with conn.cursor() as cursor:
@@ -434,11 +451,14 @@ def upsert_camera(camera_data: dict[str, Any]) -> dict[str, Any]:
     now = datetime.now(timezone.utc).isoformat()
     camera_data["id"] = camera_data.get("id") or f"CAM-{uuid.uuid4().hex[:12]}"
     existing = get_camera(camera_data["id"])
+    if camera_data.get("parking_enabled") is None:
+        camera_data["parking_enabled"] = (existing or {}).get("parking_enabled", 0)
+    camera_data["parking_enabled"] = int(bool(camera_data["parking_enabled"]))
     camera_data["created_at"] = (existing or {}).get("created_at") or now
     camera_data["updated_at"] = now
     fields = [
         "id", "name", "camera_type", "rtsp_url", "location", "resolution",
-        "fps_limit", "is_active", "last_heartbeat", "created_at", "updated_at"
+        "fps_limit", "is_active", "parking_enabled", "last_heartbeat", "created_at", "updated_at"
     ]
     vals = [camera_data.get(f) for f in fields]
     sql = f"""
@@ -452,6 +472,7 @@ def upsert_camera(camera_data: dict[str, Any]) -> dict[str, Any]:
         `resolution` = VALUES(`resolution`),
         `fps_limit` = VALUES(`fps_limit`),
         `is_active` = VALUES(`is_active`),
+        `parking_enabled` = VALUES(`parking_enabled`),
         `last_heartbeat` = VALUES(`last_heartbeat`),
         `updated_at` = VALUES(`updated_at`)
     """
@@ -548,6 +569,17 @@ def delete_resident_vehicle(resident_id: str) -> bool:
             return cursor.rowcount > 0
 
 
+PARKING_SESSION_SELECT = """
+SELECT `p`.*,
+       `e`.`recording_id` AS `entry_recording_id`, `e`.`pts_ms` AS `entry_video_pts_ms`,
+       `x`.`recording_id` AS `exit_recording_id`, `x`.`pts_ms` AS `exit_video_pts_ms`,
+       `x`.`record_id` AS `exit_record_id`, `x`.`detected_at` AS `exit_detected_at`
+FROM `parking_sessions` AS `p`
+LEFT JOIN `parking_camera_events` AS `e` ON `e`.`session_id` = `p`.`id` AND `e`.`direction` = 'ENTRY'
+LEFT JOIN `parking_camera_events` AS `x` ON `x`.`session_id` = `p`.`id` AND `x`.`direction` = 'EXIT'
+"""
+
+
 def list_parking_sessions(
     status: Optional[str] = None,
     plate: Optional[str] = None,
@@ -573,19 +605,49 @@ def list_parking_sessions(
     params.append(int(limit))
     with connection() as conn:
         with conn.cursor() as cursor:
-            cursor.execute(f"SELECT * FROM `parking_sessions` {where} ORDER BY `entry_time` DESC LIMIT %s", params)
+            cursor.execute(f"{PARKING_SESSION_SELECT} {where} ORDER BY `entry_time` DESC LIMIT %s", params)
             return [dict(r) for r in cursor.fetchall()]
 
 
 def get_parking_session(session_id: str) -> Optional[dict[str, Any]]:
     with connection() as conn:
         with conn.cursor() as cursor:
-            cursor.execute("SELECT * FROM `parking_sessions` WHERE `id` = %s", (session_id,))
-            row = cursor.fetchone()
-            return dict(row) if row else None
+            return _parking_session_by_id(cursor, session_id)
+
+
+def _parking_session_by_id(cursor, session_id: str) -> Optional[dict[str, Any]]:
+    cursor.execute(f"{PARKING_SESSION_SELECT} WHERE `p`.`id` = %s", (session_id,))
+    return cursor.fetchone()
+
+
+def _open_parking_sessions(cursor, plate: str) -> list[dict[str, Any]]:
+    cursor.execute(
+        f"{PARKING_SESSION_SELECT} WHERE `p`.`plate_number` = %s AND `p`.`status` = 'PARKED' "
+        "ORDER BY `p`.`entry_time` DESC LIMIT 2",
+        (plate,),
+    )
+    return list(cursor.fetchall())
+
+
+@contextmanager
+def _parking_transaction(plate: str):
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            key = sha256(f"{conn.db}:parking:{plate}".encode()).hexdigest()
+            cursor.execute("SELECT GET_LOCK(%s, 5) AS acquired", (key,))
+            if cursor.fetchone()["acquired"] != 1:
+                raise RuntimeError("Đang xử lý biển số này. Vui lòng thử lại.")
+            # Closing the connection releases the lock after commit or rollback.
+            yield cursor
 
 
 def upsert_parking_session(data: dict[str, Any]) -> dict[str, Any]:
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            return _save_parking_session(cursor, data)
+
+
+def _save_parking_session(cursor, data: dict[str, Any]) -> dict[str, Any]:
     fields = [
         "id", "plate_number", "plate_display", "vehicle_type", "ticket_type", "status",
         "entry_time", "entry_camera_id", "entry_gate_name", "entry_snapshot_url",
@@ -612,9 +674,7 @@ def upsert_parking_session(data: dict[str, Any]) -> dict[str, Any]:
         `payment_status` = VALUES(`payment_status`),
         `updated_at` = VALUES(`updated_at`)
     """
-    with connection() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute(sql, vals)
+    cursor.execute(sql, vals)
     return data
 
 
@@ -735,7 +795,8 @@ def calculate_parking_fee(
     return car_first_2h + (extra_hours * car_extra_hour)
 
 
-def check_in_vehicle(
+def _create_parking_session(
+    cursor,
     plate_number: str,
     entry_snapshot_url: str,
     entry_plate_crop_url: str = "",
@@ -744,10 +805,12 @@ def check_in_vehicle(
     vehicle_type: str = "car",
     confidence: float = 0.95,
     notes: Optional[str] = None,
+    *,
+    observed_at: Optional[datetime] = None,
 ) -> dict[str, Any]:
     norm = canonicalize_plate(plate_number)
     display = format_plate(norm)
-    now_dt = datetime.now()
+    now_dt = observed_at or datetime.now()
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     now_iso = now_dt.isoformat()
 
@@ -760,7 +823,7 @@ def check_in_vehicle(
     res_name = resident["owner_name"] if is_resident else None
     veh_type = resident["vehicle_type"] if is_resident else vehicle_type
 
-    session_id = f"PARK-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:4].upper()}"
+    session_id = f"PARK-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:12].upper()}"
 
     session_data = {
         "id": session_id,
@@ -793,11 +856,49 @@ def check_in_vehicle(
         "updated_at": now_iso,
     }
 
-    upsert_parking_session(session_data)
-    notify_realtime("parking_updated", {"action": "check_in", "session": session_data})
-    notify_realtime("parking_check_in", session_data)
+    return _save_parking_session(cursor, session_data)
+
+
+def _notify_parking_change(action: str, session: dict[str, Any]) -> None:
+    notify_realtime("parking_updated", {"action": action, "session": session})
+    notify_realtime(f"parking_{action}", session)
     notify_realtime("kpis_updated")
-    return session_data
+
+
+def check_in_vehicle(
+    plate_number: str,
+    entry_snapshot_url: str,
+    entry_plate_crop_url: str = "",
+    entry_camera_id: Optional[str] = "CAM-IN-01",
+    entry_gate_name: str = "Cổng Vào Làn 1",
+    vehicle_type: str = "car",
+    confidence: float = 0.95,
+    notes: Optional[str] = None,
+) -> dict[str, Any]:
+    plate = canonicalize_plate(plate_number)
+    with _parking_transaction(plate) as cursor:
+        open_sessions = _open_parking_sessions(cursor, plate)
+        if open_sessions:
+            return open_sessions[0]
+        session = _create_parking_session(
+            cursor, plate, entry_snapshot_url, entry_plate_crop_url, entry_camera_id,
+            entry_gate_name, vehicle_type, confidence, notes,
+        )
+    _notify_parking_change("check_in", session)
+    return session
+
+
+def _quote_parking_exit(session: dict[str, Any], observed_at: datetime) -> None:
+    try:
+        entry_at = datetime.strptime(session["entry_time"], "%Y-%m-%d %H:%M:%S")
+        minutes = max(1, int((observed_at - entry_at).total_seconds() / 60))
+    except (TypeError, ValueError):
+        entry_at = None
+        minutes = 30
+    session["duration_minutes"] = minutes
+    session["parking_fee"] = calculate_parking_fee(
+        session["vehicle_type"], session["ticket_type"], minutes, entry_at,
+    )
 
 
 def check_out_vehicle(
@@ -811,61 +912,150 @@ def check_out_vehicle(
     exit_vehicle_type: Optional[str] = None,
 ) -> dict[str, Any]:
     norm = canonicalize_plate(plate_number)
-    now_dt = datetime.now()
-    now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
-    now_iso = now_dt.isoformat()
+    chosen = get_parking_session(session_id) if session_id else None
+    if session_id and not chosen:
+        raise ValueError("Phiên gửi xe không tồn tại hoặc xe đã ra bãi.")
 
+    with _parking_transaction(chosen["plate_number"] if chosen else norm) as cursor:
+        if chosen:
+            session = _parking_session_by_id(cursor, chosen["id"])
+        else:
+            sessions = _open_parking_sessions(cursor, norm)
+            session = sessions[0] if len(sessions) == 1 else None
+        if not session or session["status"] != "PARKED":
+            raise ValueError(f"Không tìm thấy phiên gửi xe đang mở duy nhất cho biển số '{norm}'.")
+        if session.get("exit_detected_at"):
+            raise ValueError("Đã có lượt ra từ camera. Hãy xác nhận trong chi tiết phiên gửi xe.")
+
+        now = datetime.now()
+        if exit_vehicle_type:
+            session["vehicle_type"] = exit_vehicle_type
+        _quote_parking_exit(session, now)
+        session.update(
+            status="COMPLETED", exit_time=now.strftime("%Y-%m-%d %H:%M:%S"),
+            exit_camera_id=exit_camera_id, exit_gate_name=exit_gate_name,
+            exit_snapshot_url=exit_snapshot_url, exit_plate_crop_url=exit_plate_crop_url,
+            exit_plate_number=norm, is_plate_matched=int(norm == session["plate_number"]),
+            payment_status="FREE_RESIDENT" if session["ticket_type"] == "RESIDENT" else "PAID",
+            updated_at=now.isoformat(),
+        )
+        if notes:
+            session["notes"] = f"{session.get('notes') or ''} | {notes}"
+        _save_parking_session(cursor, session)
+
+    _notify_parking_change("check_out", session)
+    return session
+
+
+def record_camera_parking_event(
+    record: PlateRecord, camera: dict[str, Any], recording_id: str, crop_url: str,
+) -> None:
+    """Apply one recognition event to the lane's parking workflow."""
+    plate = canonicalize_plate(record.plate_number)
+    direction = camera["camera_type"]
+    if direction not in {"ENTRY", "EXIT"} or not is_valid_plate(plate):
+        return
+    detected_at = datetime.fromisoformat(record.timestamp).astimezone().replace(tzinfo=None)
+    detected_time = detected_at.isoformat(timespec="seconds")
+    gate_name = camera["name"][:128]
     session = None
-    if session_id:
-        session = get_parking_session(session_id)
-        if not session or session.get("status") != "PARKED":
-            raise ValueError("Phiên gửi xe không tồn tại hoặc xe đã ra bãi.")
-    if not session:
-        sessions = list_parking_sessions(status="PARKED", plate=norm, limit=1)
-        if sessions:
-            session = sessions[0]
+    unmatched_exit = False
 
-    if not session:
-        raise ValueError(f"Không tìm thấy xe đang trong bãi với biển số '{norm}'.")
+    with _parking_transaction(plate) as cursor:
+        cursor.execute("SELECT 1 FROM `parking_camera_events` WHERE `record_id` = %s", (record.id,))
+        if cursor.fetchone():
+            return
+        open_sessions = _open_parking_sessions(cursor, plate)
+        if direction == "ENTRY" and not open_sessions:
+            session = _create_parking_session(
+                cursor, plate, "", crop_url, camera["id"], gate_name, record.vehicle_type,
+                record.confidence_score, observed_at=detected_at,
+            )
+        elif direction == "EXIT":
+            if len(open_sessions) == 1 and open_sessions[0]["entry_time"] <= detected_at.isoformat(sep=" ", timespec="seconds"):
+                candidate = open_sessions[0]
+                if not candidate.get("exit_detected_at"):
+                    session = candidate
+                    _quote_parking_exit(session, detected_at)
+                    session.update(
+                        exit_camera_id=camera["id"], exit_gate_name=gate_name,
+                        exit_plate_crop_url=crop_url, exit_plate_number=plate, is_plate_matched=1,
+                        updated_at=datetime.now().isoformat(),
+                    )
+                    _save_parking_session(cursor, session)
+            else:
+                unmatched_exit = True
 
-    entry_time_str = session["entry_time"]
-    entry_dt = None
-    try:
-        from datetime import datetime as dt_cls
-        entry_dt = dt_cls.strptime(entry_time_str, "%Y-%m-%d %H:%M:%S")
-        delta = now_dt - entry_dt
-        duration_minutes = max(1, int(delta.total_seconds() / 60))
-    except Exception:
-        duration_minutes = 30
+        cursor.execute(
+            "INSERT INTO `parking_camera_events` "
+            "(`record_id`, `session_id`, `direction`, `recording_id`, `pts_ms`, `detected_at`) "
+            "VALUES (%s, %s, %s, %s, %s, %s)",
+            (record.id, session["id"] if session else None, direction, recording_id, record.pts_ms, detected_time),
+        )
+        if session:
+            session = _parking_session_by_id(cursor, session["id"])
 
-    if exit_vehicle_type:
-        session["vehicle_type"] = exit_vehicle_type
+    if session:
+        if direction == "ENTRY":
+            _notify_parking_change("check_in", session)
+        else:
+            notify_realtime("parking_exit_detected", session)
+    elif unmatched_exit:
+        notify_realtime("security_alert", {
+            "type": "UNMATCHED_EXIT", "plate_display": record.plate_display, "gate_name": gate_name,
+            "message": f"Không ghép được lượt ra của {record.plate_display} với một phiên đang gửi duy nhất.",
+        })
 
-    fee = calculate_parking_fee(
-        vehicle_type=session.get("vehicle_type", "car"),
-        ticket_type=session.get("ticket_type", "GUEST"),
-        duration_minutes=duration_minutes,
-        entry_time=entry_dt,
-    )
 
-    is_matched = norm == canonicalize_plate(session["plate_number"])
-    session["status"] = "COMPLETED"
-    session["exit_time"] = now_str
-    session["exit_camera_id"] = exit_camera_id
-    session["exit_gate_name"] = exit_gate_name
-    session["exit_snapshot_url"] = exit_snapshot_url
-    session["exit_plate_crop_url"] = exit_plate_crop_url
-    session["exit_plate_number"] = norm
-    session["is_plate_matched"] = 1 if is_matched else 0
-    session["duration_minutes"] = duration_minutes
-    session["parking_fee"] = fee
-    session["payment_status"] = "FREE_RESIDENT" if session.get("ticket_type") == "RESIDENT" else "PAID"
-    session["updated_at"] = now_iso
-    if notes:
-        session["notes"] = f"{session.get('notes') or ''} | {notes}"
+def confirm_camera_exit(session_id: str, record_id: str, payment_confirmed: bool) -> dict[str, Any]:
+    existing = get_parking_session(session_id)
+    if not existing:
+        raise KeyError(session_id)
+    with _parking_transaction(existing["plate_number"]) as cursor:
+        session = _parking_session_by_id(cursor, session_id)
+        if not session or session.get("exit_record_id") != record_id:
+            raise ValueError("Lượt ra đã thay đổi. Vui lòng cập nhật bằng chứng.")
+        if session["status"] == "COMPLETED":
+            return session
+        if session["status"] != "PARKED" or session["exit_plate_number"] != session["plate_number"]:
+            raise ValueError("Phiên gửi xe cần được đối soát trước khi xác nhận.")
+        is_resident = session["ticket_type"] == "RESIDENT"
+        if not is_resident and session["parking_fee"] > 0 and not payment_confirmed:
+            raise ValueError("Hãy xác nhận đã thu phí gửi xe trước khi cho xe ra.")
+        session.update(
+            status="COMPLETED",
+            exit_time=datetime.fromisoformat(session["exit_detected_at"]).strftime("%Y-%m-%d %H:%M:%S"),
+            payment_status="FREE_RESIDENT" if is_resident else "PAID",
+            updated_at=datetime.now().isoformat(),
+        )
+        _save_parking_session(cursor, session)
+    _notify_parking_change("check_out", session)
+    return session
 
-    upsert_parking_session(session)
-    notify_realtime("parking_updated", {"action": "check_out", "session": session})
-    notify_realtime("parking_check_out", session)
-    notify_realtime("kpis_updated")
+
+def dismiss_camera_exit(session_id: str, record_id: str) -> dict[str, Any]:
+    existing = get_parking_session(session_id)
+    if not existing:
+        raise KeyError(session_id)
+    with _parking_transaction(existing["plate_number"]) as cursor:
+        session = _parking_session_by_id(cursor, session_id)
+        if not session or session["status"] != "PARKED":
+            raise ValueError("Chỉ có thể bỏ lượt ra đang chờ xác nhận.")
+        if not session.get("exit_detected_at"):
+            return session
+        if session["exit_record_id"] != record_id:
+            raise ValueError("Lượt ra đã thay đổi. Vui lòng cập nhật bằng chứng.")
+        # Keep the consumed record ID so a retry cannot attach the rejected observation again.
+        cursor.execute(
+            "UPDATE `parking_camera_events` SET `session_id` = NULL WHERE `session_id` = %s AND `direction` = 'EXIT'",
+            (session_id,),
+        )
+        session.update(
+            exit_camera_id=None, exit_gate_name=None, exit_snapshot_url=None,
+            exit_plate_crop_url=None, exit_plate_number=None, is_plate_matched=None,
+            duration_minutes=0, parking_fee=0, updated_at=datetime.now().isoformat(),
+        )
+        _save_parking_session(cursor, session)
+        session = _parking_session_by_id(cursor, session_id)
+    notify_realtime("parking_exit_detected", session)
     return session

@@ -5,18 +5,22 @@ from __future__ import annotations
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Iterator, Optional
+from typing import Any, Iterator, Optional
 
 import cv2
 import numpy as np
 
+from api.parking_lane import find_parking_lane, register_lane_observations
+from api.realtime import realtime_manager
 from api.serializers import record_payload
 from config import settings
 from src.models import PlateRecord, ProcessingResult
+from src.utils.logger import get_logger
 from src.utils.source import camera_label, parse_camera_source, redact_source
 
+LOGGER = get_logger(__name__)
 TERMINAL_STATES = {"stopped", "completed", "failed"}
 MJPEG_BOUNDARY = b"frame"
 
@@ -53,6 +57,7 @@ class CameraSession:
         self.started_at = time.time()
         self.finished_at: float | None = None
         self.result: Optional[ProcessingResult] = None
+        self._parking_lane: dict | None = None
 
         self.latest_jpeg: bytes | None = None
         self.frame_version = 0
@@ -95,6 +100,10 @@ class CameraSession:
                 save_crops=True,
             )
             self.pipeline = pipeline
+            try:
+                self._parking_lane = find_parking_lane(self.source)
+            except Exception as exc:  # Keep general live viewing available during a DB outage.
+                LOGGER.warning("Could not resolve the parking lane for %s: %s", self.id, exc)
             with self._condition:
                 if self.status == "starting":
                     self.status = "running"
@@ -103,7 +112,7 @@ class CameraSession:
             result = pipeline.process_camera(
                 source=self.source,
                 output_dir=self.output_dir,
-                save_annotated=self.options.save_video,
+                save_annotated=self.options.save_video or self._parking_lane is not None,
                 display=False,
                 save_db=self.options.save_db,
                 max_frames=self.options.max_frames,
@@ -129,13 +138,31 @@ class CameraSession:
                 self._condition.notify_all()
 
     def _on_records(self, records: list[PlateRecord]) -> None:
+        new_records = []
         with self._condition:
             known = {record.id for record in self._records}
             for record in records:
                 if record.id not in known:
                     self._records.append(record)
+                    new_records.append(record)
                     known.add(record.id)
             self._condition.notify_all()
+
+        if not new_records or not self._parking_lane or self._stop_event.is_set():
+            return
+        try:
+            lane = find_parking_lane(self.source)
+            # Require a restart before applying a change of direction to a recording.
+            if lane and (lane["id"], lane["camera_type"]) == (
+                self._parking_lane["id"], self._parking_lane["camera_type"],
+            ):
+                register_lane_observations(lane, self.output_dir.name, new_records)
+        except Exception as exc:
+            LOGGER.warning("Could not save parking observations for %s: %s", self.id, exc)
+            realtime_manager.broadcast_sync("security_alert", {
+                "type": "PARKING_CAMERA_ERROR",
+                "message": "Không lưu được lượt xe từ camera. Vui lòng kiểm tra và ghi nhận thủ công.",
+            })
 
     def _on_frame(self, frame: np.ndarray) -> None:
         now = time.monotonic()
@@ -345,20 +372,7 @@ class CameraManager:
             # 3. Add sessions for newly checked sources
             for src in clean_sources:
                 if src not in existing_sources:
-                    opt = CameraStartOptions(
-                        source=src,
-                        camera_name=options_template.camera_name,
-                        min_votes=options_template.min_votes,
-                        max_frames=options_template.max_frames,
-                        duration_seconds=options_template.duration_seconds,
-                        reconnect_attempts=options_template.reconnect_attempts,
-                        save_db=options_template.save_db,
-                        save_video=options_template.save_video,
-                        stream_max_fps=options_template.stream_max_fps,
-                        ocr_mode=options_template.ocr_mode,
-                        stride=options_template.stride,
-                    )
-                    session = CameraSession(opt)
+                    session = CameraSession(replace(options_template, source=src))
                     self._sessions[session.id] = session
                     new_sessions.append(session)
 

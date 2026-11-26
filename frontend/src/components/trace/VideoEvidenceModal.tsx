@@ -4,7 +4,7 @@ import React, { useRef, useEffect } from "react";
 import { PlateRecord } from "@/types";
 import { X, Film, MapPin, RotateCcw } from "lucide-react";
 import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
-import { resolveMediaUrl } from "@/lib/media";
+import { resolveMediaUrl, seekToPlate } from "@/lib/media";
 
 interface VideoEvidenceModalProps {
   record: PlateRecord | null;
@@ -26,17 +26,15 @@ export function VideoEvidenceModal({ record, onClose }: VideoEvidenceModalProps)
 
   useEffect(() => {
     setVideoError(null);
-  }, [record?.id]);
+  }, [record?.id, record?.processed_video_url]);
 
   if (!record) return null;
 
-  const targetSeconds = Math.max(0, (record.pts_ms || 0) / 1000);
-  const videoSrc = resolveMediaUrl(record.video_url);
+  const videoSrc = resolveMediaUrl(record.processed_video_url);
 
   const handleSeekToEvent = () => {
     if (videoRef.current) {
-      // Pre-roll 1 giây trước khi xe xuất hiện để dễ quan sát hành trình
-      videoRef.current.currentTime = Math.max(0, targetSeconds - 1);
+      seekToPlate(videoRef.current, record.pts_ms, record.capture_duration_seconds);
       videoRef.current.play().catch(() => {});
     }
   };
@@ -52,7 +50,7 @@ export function VideoEvidenceModal({ record, onClose }: VideoEvidenceModalProps)
             </div>
             <div>
               <h3 className="font-heading font-bold text-sm text-content-primary">
-                Xem lại Video Bằng chứng Phương tiện
+                Video bằng chứng nhận diện AI
               </h3>
               <p className="text-[11px] text-content-muted font-mono">
                 {record.job_filename} • Mốc thời gian: {record.video_time_str}
@@ -82,12 +80,7 @@ export function VideoEvidenceModal({ record, onClose }: VideoEvidenceModalProps)
               onError={() => {
                 setVideoError("Trình duyệt không thể giải mã tệp video bằng chứng này.");
               }}
-              onLoadedMetadata={() => {
-                if (videoRef.current) {
-                  // Tự động tua đến trước mốc sự kiện 1 giây
-                  videoRef.current.currentTime = Math.max(0, targetSeconds - 1);
-                }
-              }}
+              onLoadedMetadata={(event) => seekToPlate(event.currentTarget, record.pts_ms, record.capture_duration_seconds)}
             />
           ) : videoError ? (
             <div className="flex flex-col items-center gap-3 px-6 text-center text-slate-300">
@@ -106,7 +99,7 @@ export function VideoEvidenceModal({ record, onClose }: VideoEvidenceModalProps)
           ) : (
             <div className="flex flex-col items-center gap-2 px-6 text-center text-slate-400">
               <Film className="w-8 h-8 text-slate-600" />
-              <p className="text-xs font-semibold">Chưa có video nguồn cho bản ghi này</p>
+              <p className="text-xs font-semibold">Chưa có video nhận diện AI cho bản ghi này</p>
               <p className="text-[10px] text-slate-500">
                 Ảnh crop biển số vẫn có thể dùng làm bằng chứng.
               </p>
@@ -123,7 +116,7 @@ export function VideoEvidenceModal({ record, onClose }: VideoEvidenceModalProps)
           </div>
 
           {/* Quick Seek to Event Button */}
-          {videoSrc && (
+          {videoSrc && !videoError && (
             <button
               onClick={handleSeekToEvent}
               className="absolute top-3 right-3 bg-primary/90 hover:bg-primary text-white text-[11px] font-semibold font-mono px-2.5 py-1.5 rounded-lg shadow-sm flex items-center gap-1.5 transition-all hover:scale-105"

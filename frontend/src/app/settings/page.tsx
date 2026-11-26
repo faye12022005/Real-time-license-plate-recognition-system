@@ -469,11 +469,6 @@ function SettingsContent() {
 
           {!isLoading && activeTab === "parking" ? (
             <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-              <SectionHeader
-                icon={Car}
-                title="Bãi xe & Bảng giá cước phí"
-                description="Cấu hình giá vé lượt, khung giờ ngày/đêm, thời gian miễn phí và sức chứa bãi xe."
-              />
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
@@ -666,11 +661,7 @@ function SettingsContent() {
 
           {!isLoading && activeTab === "ai" ? (
             <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-              <SectionHeader
-                icon={Sparkles}
-                title="Cấu hình AI & Tự động mở Barie"
-                description="Ngưỡng nhận diện, dung sai ký tự và cơ chế mở cổng tự động cho xe cư dân."
-              />
+
 
               <Toggle
                 checked={settings.ai.auto_open_enabled}
@@ -770,11 +761,7 @@ function SettingsContent() {
 
           {!isLoading && activeTab === "security" ? (
             <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-              <SectionHeader
-                icon={ShieldAlert}
-                title="Cảnh báo an ninh & Danh sách đen"
-                description="Theo dõi biển số bị cấm, cảnh báo lệch biển số và xe gửi quá hạn."
-              />
+
 
               <Field
                 label="Biển số danh sách đen"
@@ -834,11 +821,6 @@ function SettingsContent() {
 
           {!isLoading && activeTab === "storage" ? (
             <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-              <SectionHeader
-                icon={HardDrive}
-                title="Quản lý ổ cứng & Dọn dẹp dữ liệu"
-                description="Theo dõi dung lượng media và tự động xóa video/ảnh cũ theo thời hạn."
-              />
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 {[
@@ -959,12 +941,6 @@ function SettingsContent() {
 
           {!isLoading && activeTab === "system" ? (
             <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-              <SectionHeader
-                icon={Building2}
-                title="Thông tin tòa nhà & Database"
-                description="Thông tin đơn vị vận hành, trạng thái kết nối và sao lưu cơ sở dữ liệu."
-              />
-
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                 <Field label="Tên chung cư / Tòa nhà">
                   <input

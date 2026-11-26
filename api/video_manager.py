@@ -253,6 +253,8 @@ class VideoJobManager:
                 job["video_url"] = media_url(str(path))
                 if result.output_video and Path(result.output_video).exists():
                     job["processed_video_url"] = media_url(str(result.output_video))
+                for record in records:
+                    record.processed_video_url = job["processed_video_url"]
                 snapshot = dict(job)
             if options.save_db:
                 from src.database.repository import insert_video_job, default_repo

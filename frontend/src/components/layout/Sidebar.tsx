@@ -4,6 +4,7 @@ import React, { useState, useEffect, Suspense } from "react";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
+  ArrowLeftRight,
   LayoutDashboard,
   UploadCloud,
   Camera,
@@ -75,12 +76,19 @@ const SETTINGS_SUB_ITEMS = [
   { id: "system", name: "Tòa nhà & Database", href: "/settings?tab=system", icon: Database },
 ];
 
+const PARKING_SUB_ITEMS = [
+  { id: "parking-events", name: "Ghi nhận xe ra/vào", href: "/parking", icon: ArrowLeftRight },
+  { id: "cameras", name: "Quản lý camera giám sát", href: "/cameras", icon: Camera },
+];
+
 function SidebarNav() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const currentTab = searchParams ? searchParams.get("tab") || "parking" : "parking";
   const isSettingsPage = pathname === "/settings";
+  const isParkingPage = PARKING_SUB_ITEMS.some((sub) => sub.href === pathname);
   const [settingsOpen, setSettingsOpen] = useState(isSettingsPage);
+  const [parkingOpen, setParkingOpen] = useState(true);
 
   useEffect(() => {
     if (isSettingsPage) {
@@ -88,76 +96,98 @@ function SidebarNav() {
     }
   }, [isSettingsPage]);
 
+  useEffect(() => {
+    if (PARKING_SUB_ITEMS.some((sub) => sub.href === pathname)) setParkingOpen(true);
+  }, [pathname]);
+
   return (
     <nav className="space-y-1">
       {NAV_ITEMS.map((item) => {
         const isActive = pathname === item.href;
         const Icon = item.icon;
+        const badge = item.badge && (
+          <span
+            className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+              isActive
+                ? "bg-primary text-white"
+                : "bg-surface-muted text-content-secondary border border-border"
+            }`}
+          >
+            {item.badge}
+          </span>
+        );
 
-        if (item.href === "/settings") {
+        if (item.href === "/settings" || item.href === "/parking") {
+          const isSettings = item.href === "/settings";
+          const groupActive = isSettings ? isSettingsPage : isParkingPage;
+          const groupOpen = isSettings ? settingsOpen : parkingOpen;
+          const setGroupOpen = isSettings ? setSettingsOpen : setParkingOpen;
+          const subItems = isSettings ? SETTINGS_SUB_ITEMS : PARKING_SUB_ITEMS;
+          const menuId = isSettings ? "sidebar-settings-menu" : "sidebar-parking-menu";
+
           return (
             <div key={item.href} className="space-y-1">
               <div
                 className={`flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-semibold transition-all ${
-                  isSettingsPage
+                  groupActive
                     ? "bg-primary-light text-primary border border-primary-border shadow-xs"
                     : "text-content-secondary hover:text-content-primary hover:bg-surface-muted"
                 }`}
               >
                 <Link
-                  href="/settings?tab=parking"
-                  onClick={() => setSettingsOpen(true)}
-                  className="flex items-center gap-3 flex-1 min-w-0"
+                  href={subItems[0].href}
+                  onClick={() => setGroupOpen(true)}
+                  className="flex min-w-0 flex-1 items-center justify-between gap-2"
                 >
-                  <Icon
-                    className={`w-4 h-4 transition-colors ${
-                      isSettingsPage ? "text-primary" : "text-content-muted"
-                    }`}
-                  />
-                  <span className="truncate">{item.name}</span>
+                  <span className="flex min-w-0 items-center gap-3">
+                    <Icon className={`h-4 w-4 shrink-0 transition-colors ${groupActive ? "text-primary" : "text-content-muted"}`} />
+                    <span className="truncate">{item.name}</span>
+                  </span>
+                  {badge}
                 </Link>
-
                 <button
                   type="button"
-                  onClick={() => setSettingsOpen(!settingsOpen)}
-                  aria-label="Mở rộng menu cấu hình"
-                  className="p-1 rounded-md hover:bg-black/5 transition-colors text-content-muted hover:text-content-primary"
+                  onClick={() => setGroupOpen((open) => !open)}
+                  aria-label={`${groupOpen ? "Thu gọn" : "Mở rộng"} menu ${item.name}`}
+                  aria-expanded={groupOpen}
+                  aria-controls={menuId}
+                  className="ml-1 shrink-0 rounded-md p-1 text-content-muted transition-colors hover:bg-black/5 hover:text-content-primary"
                 >
-                  <ChevronRight
-                    className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                      settingsOpen ? "rotate-90" : ""
-                    }`}
-                  />
+                  <ChevronRight className={`h-3.5 w-3.5 transition-transform duration-200 ${groupOpen ? "rotate-90" : ""}`} />
                 </button>
               </div>
 
-              {/* Sub-menu Dropdown cho Cấu hình hệ thống */}
-              {settingsOpen && (
-                <div className="pl-3 pr-1 py-1 space-y-0.5 border-l-2 border-primary/20 ml-5 my-1 animate-in fade-in duration-150">
-                  {SETTINGS_SUB_ITEMS.map((sub) => {
-                    const isSubActive = isSettingsPage && currentTab === sub.id;
-                    const SubIcon = sub.icon;
-                    return (
-                      <Link
-                        key={sub.id}
-                        href={sub.href}
-                        className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-                          isSubActive
-                            ? "bg-primary-light text-primary border border-primary-border/60 font-bold shadow-2xs"
-                            : "text-content-secondary hover:text-content-primary hover:bg-surface-muted"
+              <div
+                id={menuId}
+                hidden={!groupOpen}
+                className="pl-3 pr-1 py-1 space-y-0.5 border-l-2 border-primary/20 ml-5 my-1 animate-in fade-in duration-150"
+              >
+                {subItems.map((sub) => {
+                  const isSubActive = isSettings
+                    ? isSettingsPage && currentTab === sub.id
+                    : pathname === sub.href;
+                  const SubIcon = sub.icon;
+                  return (
+                    <Link
+                      key={sub.id}
+                      href={sub.href}
+                      aria-current={isSubActive ? "page" : undefined}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                        isSubActive
+                          ? "bg-primary-light text-primary border border-primary-border/60 font-bold shadow-2xs"
+                          : "text-content-secondary hover:text-content-primary hover:bg-surface-muted"
+                      }`}
+                    >
+                      <SubIcon
+                        className={`w-3.5 h-3.5 ${
+                          isSubActive ? "text-primary" : "text-content-muted"
                         }`}
-                      >
-                        <SubIcon
-                          className={`w-3.5 h-3.5 ${
-                            isSubActive ? "text-primary" : "text-content-muted"
-                          }`}
-                        />
-                        <span className="truncate">{sub.name}</span>
-                      </Link>
-                    );
-                  })}
-                </div>
-              )}
+                      />
+                      <span className="truncate">{sub.name}</span>
+                    </Link>
+                  );
+                })}
+              </div>
             </div>
           );
         }
@@ -181,17 +211,7 @@ function SidebarNav() {
               <span>{item.name}</span>
             </div>
 
-            {item.badge && (
-              <span
-                className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                  isActive
-                    ? "bg-primary text-white"
-                    : "bg-surface-muted text-content-secondary border border-border"
-                }`}
-              >
-                {item.badge}
-              </span>
-            )}
+            {badge}
           </Link>
         );
       })}

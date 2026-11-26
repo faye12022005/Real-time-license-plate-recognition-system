@@ -14,6 +14,7 @@ from config.settings import (
     MYSQL_PORT,
     MYSQL_USER,
 )
+from src.utils.source import CAMERA_SCHEMES
 
 _IDENTIFIER_PATTERN = re.compile(r"^[A-Za-z0-9_]+$")
 
@@ -37,6 +38,7 @@ SCHEMA = (
         `error_message` TEXT NULL,
         `created_at` VARCHAR(64) NOT NULL,
         `completed_at` VARCHAR(64) NULL,
+        `source_type` VARCHAR(16) NULL,
         PRIMARY KEY (`id`)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
@@ -79,6 +81,7 @@ SCHEMA = (
         `resolution` VARCHAR(32) DEFAULT '1920x1080',
         `fps_limit` INT DEFAULT 25,
         `is_active` TINYINT(1) DEFAULT 1,
+        `parking_enabled` TINYINT(1) NOT NULL DEFAULT 0,
         `last_heartbeat` VARCHAR(64) NULL,
         `created_at` VARCHAR(64) NULL,
         `updated_at` VARCHAR(64) NULL,
@@ -139,6 +142,19 @@ SCHEMA = (
         PRIMARY KEY (`id`),
         INDEX `idx_parking_sessions_status` (`status`),
         INDEX `idx_parking_sessions_plate` (`plate_number`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS `parking_camera_events` (
+        `record_id` VARCHAR(64) NOT NULL,
+        `session_id` VARCHAR(64) NULL,
+        `direction` VARCHAR(8) NOT NULL,
+        `recording_id` VARCHAR(64) NULL,
+        `pts_ms` BIGINT NOT NULL,
+        `detected_at` VARCHAR(64) NOT NULL,
+        PRIMARY KEY (`record_id`),
+        UNIQUE KEY `idx_camera_event_session_direction` (`session_id`, `direction`),
+        FOREIGN KEY (`session_id`) REFERENCES `parking_sessions` (`id`) ON DELETE CASCADE
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
 )
@@ -276,6 +292,33 @@ def init_db(database: Optional[str] = None) -> None:
                 cursor.execute("ALTER TABLE `jobs` ADD COLUMN `processed_video_url` TEXT NULL AFTER `video_url`")
             except Exception:
                 pass
+            cursor.execute("SHOW COLUMNS FROM `jobs` LIKE 'source_type'")
+            if cursor.fetchone() is None:
+                try:
+                    cursor.execute("ALTER TABLE `jobs` ADD COLUMN `source_type` VARCHAR(16) NULL")
+                except _import_pymysql().err.OperationalError as exc:
+                    if exc.args[0] != 1060:
+                        raise
+            cursor.execute("SHOW COLUMNS FROM `cameras` LIKE 'parking_enabled'")
+            if cursor.fetchone() is None:
+                try:
+                    cursor.execute(
+                        "ALTER TABLE `cameras` ADD COLUMN `parking_enabled` TINYINT(1) NOT NULL DEFAULT 0"
+                    )
+                except _import_pymysql().err.OperationalError as exc:
+                    if exc.args[0] != 1060:
+                        raise
+            # Legacy live jobs stored a device index or stream URL as their source.
+            live_source = rf"^[0-9]+$|^({'|'.join(CAMERA_SCHEMES)})://"
+            cursor.execute(
+                """
+                UPDATE `jobs` SET `source_type` = CASE
+                    WHEN `file_size_bytes` = 0 AND `video_url` REGEXP %s THEN 'camera'
+                    ELSE 'upload'
+                END WHERE `source_type` IS NULL
+                """,
+                (live_source,),
+            )
         conn.commit()
     except Exception:
         conn.rollback()

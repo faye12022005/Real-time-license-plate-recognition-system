@@ -16,10 +16,14 @@ except ImportError:  # pragma: no cover
     openpyxl = None
 from pydantic import BaseModel, Field
 
+from api.camera_recordings import get_camera_recording
+from api.parking_lane import parking_source_key
 from config.settings import PARKING_DIR
 from src.database.repository import (
+    confirm_camera_exit,
     delete_camera,
     delete_resident_vehicle,
+    dismiss_camera_exit,
     get_camera,
     get_parking_dashboard_stats,
     get_parking_session,
@@ -31,6 +35,7 @@ from src.database.repository import (
 )
 from src.pipeline.camera_connector import CameraConnector
 from src.utils.plate_validator import format_vietnamese_plate, normalize_plate
+from src.utils.source import is_camera_source
 
 router = APIRouter(prefix="/parking")
 
@@ -51,6 +56,7 @@ class CameraCreateUpdate(BaseModel):
     resolution: str = Field("1920x1080", description="Độ phân giải", examples=["1920x1080"])
     fps_limit: int = Field(25, description="Giới hạn FPS xử lý", examples=[25])
     is_active: int = Field(1, description="1: Kích hoạt, 0: Tạm dừng", examples=[1])
+    parking_enabled: Optional[bool] = None
 
 
 class ResidentVehicleCreate(BaseModel):
@@ -84,6 +90,11 @@ class CheckOutPayload(BaseModel):
     notes: Optional[str] = Field("Xe ra bình thường", description="Ghi chú xuất bãi", examples=["Xe ra bình thường"])
 
 
+class ConfirmCameraExitPayload(BaseModel):
+    record_id: str = Field(min_length=1, max_length=64)
+    payment_confirmed: bool = False
+
+
 # ==============================================================================
 # 1. CAMERAS MANAGEMENT ENDPOINTS
 # ==============================================================================
@@ -100,7 +111,20 @@ def get_all_cameras(
 @router.post("/cameras")
 def create_or_update_camera(payload: CameraCreateUpdate):
     """Thêm mới hoặc cập nhật thông tin Camera / Luồng RTSP."""
-    return upsert_camera(payload.model_dump())
+    camera = payload.model_dump()
+    if camera["parking_enabled"] is None and payload.id:
+        camera["parking_enabled"] = bool((get_camera(payload.id) or {}).get("parking_enabled"))
+    if camera["parking_enabled"]:
+        source = parking_source_key(payload.rtsp_url)
+        if payload.camera_type not in {"ENTRY", "EXIT"} or not is_camera_source(source):
+            raise HTTPException(status_code=422, detail="Chọn một làn vào hoặc ra và cung cấp luồng camera hợp lệ.")
+        if any(
+            existing["id"] != payload.id and parking_source_key(existing["rtsp_url"]) == source
+            for existing in list_cameras(parking_enabled=True)
+        ):
+            raise HTTPException(status_code=409, detail="Nguồn này đã được gán để ghi nhận phiên tại một làn khác.")
+        camera["rtsp_url"] = source
+    return upsert_camera(camera)
 
 
 @router.delete("/cameras/{camera_id}")
@@ -378,7 +402,33 @@ def get_parking_session_detail(session_id: str):
     session = get_parking_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe")
+    for direction in ("entry", "exit"):
+        recording_id = session.get(f"{direction}_recording_id")
+        recording = get_camera_recording(recording_id, include_records=False) if recording_id else None
+        session[f"{direction}_video_url"] = recording["processed_video_url"] if recording else None
     return session
+
+
+@router.post("/sessions/{session_id}/confirm-exit")
+def confirm_exit_from_camera(session_id: str, payload: ConfirmCameraExitPayload):
+    try:
+        confirm_camera_exit(session_id, payload.record_id, payload.payment_confirmed)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return get_parking_session_detail(session_id)
+
+
+@router.post("/sessions/{session_id}/dismiss-exit")
+def dismiss_exit_from_camera(session_id: str, payload: ConfirmCameraExitPayload):
+    try:
+        dismiss_camera_exit(session_id, payload.record_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return get_parking_session_detail(session_id)
 
 
 @router.post("/check-in")

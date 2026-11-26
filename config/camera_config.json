@@ -9,6 +9,16 @@
       "fps_limit": 25,
       "is_active": 1,
       "id": "CAM-HTTP-51b46ffd"
+    },
+    {
+      "name": "Camera Điện Thoại",
+      "source": "http://10.20.160.199:8080/video",
+      "camera_type": "ENTRY",
+      "location": "Cổng vào",
+      "resolution": "1920x1080",
+      "fps_limit": 25,
+      "is_active": 1,
+      "id": "CAM-HTTP-e1c672b9"
     }
   ]
 }

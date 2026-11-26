@@ -338,6 +338,21 @@ export const alprApi = {
     }
   },
 
+  confirmParkingCameraExit: async (sessionId: string, recordId: string, paymentConfirmed: boolean): Promise<ParkingSession> => {
+    const response = await apiClient.post<ParkingSession>(
+      `/parking/sessions/${encodeURIComponent(sessionId)}/confirm-exit`,
+      { record_id: recordId, payment_confirmed: paymentConfirmed },
+    );
+    return response.data;
+  },
+
+  dismissParkingCameraExit: async (sessionId: string, recordId: string): Promise<ParkingSession> => {
+    const response = await apiClient.post<ParkingSession>(
+      `/parking/sessions/${encodeURIComponent(sessionId)}/dismiss-exit`, { record_id: recordId },
+    );
+    return response.data;
+  },
+
   // 10. Ghi nhận xe vào bãi (Check-in trigger hoặc nhập biển)
   checkInVehicle: async (payload: {
     camera_id?: string;

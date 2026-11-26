@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
+import { isAxiosError } from "axios";
 import { alprApi } from "@/lib/api";
 import {
   ParkingSession,
@@ -12,7 +13,7 @@ import {
   ParkingTicketType,
 } from "@/types";
 import { useRealtimeEvent } from "@/lib/useRealtime";
-import { resolveMediaUrl } from "@/lib/media";
+import { resolveMediaUrl, seekToPlate } from "@/lib/media";
 import {
   Car,
   LogIn,
@@ -55,6 +56,27 @@ interface BarrierOpenEvent {
   gate_name?: string;
 }
 
+function ParkingEvidenceVideo({ recordingId, url, ptsMs, label }: {
+  recordingId?: string | null;
+  url?: string | null;
+  ptsMs?: number | null;
+  label: string;
+}) {
+  if (!recordingId) return null;
+  if (!url) return <p className="text-[11px] text-content-muted">Chưa có video AI hoàn tất cho lượt này.</p>;
+  return (
+    <video
+      aria-label={label}
+      src={resolveMediaUrl(url)}
+      controls
+      playsInline
+      preload="metadata"
+      onLoadedMetadata={(event) => seekToPlate(event.currentTarget, ptsMs ?? 0)}
+      className="aspect-video w-full rounded-lg bg-slate-950 object-contain"
+    />
+  );
+}
+
 export default function ParkingManagementPage() {
   const [stats, setStats] = useState<ParkingDashboardStats | undefined>(undefined);
   const [sessions, setSessions] = useState<ParkingSession[]>([]);
@@ -72,6 +94,11 @@ export default function ParkingManagementPage() {
   const [showCheckInModal, setShowCheckInModal] = useState(false);
   const [showCheckOutModal, setShowCheckOutModal] = useState(false);
   const [selectedSessionForDetail, setSelectedSessionForDetail] = useState<ParkingSession | null>(null);
+  const [isConfirmingExit, setIsConfirmingExit] = useState(false);
+  const [confirmExitError, setConfirmExitError] = useState<string | null>(null);
+  const detailId = selectedSessionForDetail?.id;
+  const exitPending = selectedSessionForDetail?.status === "PARKED" && Boolean(selectedSessionForDetail.exit_detected_at);
+  const requiresPayment = Boolean(selectedSessionForDetail && selectedSessionForDetail.ticket_type !== "RESIDENT" && selectedSessionForDetail.parking_fee > 0);
 
   // Form Check-in State
   const [checkInCameraId, setCheckInCameraId] = useState("CAM-IN-01");
@@ -123,12 +150,25 @@ export default function ParkingManagementPage() {
     loadData();
   }, [statusFilter, ticketFilter]);
 
+  useEffect(() => {
+    if (!detailId) return;
+    let cancelled = false;
+    alprApi.getParkingSessionById(detailId).then((session) => {
+      if (session && !cancelled) setSelectedSessionForDetail(session);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [detailId, sessions]);
+
   // Lắng nghe sự kiện xe ra / vào bãi thời gian thực
   useRealtimeEvent("parking_check_in", () => {
     loadData();
   });
 
   useRealtimeEvent("parking_check_out", () => {
+    loadData();
+  });
+
+  useRealtimeEvent("parking_exit_detected", () => {
     loadData();
   });
 
@@ -149,6 +189,30 @@ export default function ParkingManagementPage() {
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
     loadData();
+  };
+
+  const openSessionDetail = (session: ParkingSession) => {
+    setConfirmExitError(null);
+    setSelectedSessionForDetail(session);
+  };
+
+  const handleReviewCameraExit = async (confirmed: boolean) => {
+    const recordId = selectedSessionForDetail?.exit_record_id;
+    if (!detailId || !recordId || !exitPending || isConfirmingExit) return;
+    setIsConfirmingExit(true);
+    setConfirmExitError(null);
+    try {
+      const updated = confirmed
+        ? await alprApi.confirmParkingCameraExit(detailId, recordId, requiresPayment)
+        : await alprApi.dismissParkingCameraExit(detailId, recordId);
+      setSelectedSessionForDetail((current) => current?.id === updated.id ? updated : current);
+      await loadData();
+    } catch (error) {
+      const detail = isAxiosError(error) ? error.response?.data?.detail : null;
+      setConfirmExitError(typeof detail === "string" ? detail : "Không thể cập nhật lượt ra. Vui lòng thử lại.");
+    } finally {
+      setIsConfirmingExit(false);
+    }
   };
 
   // Xử lý chọn ảnh Check-in
@@ -325,6 +389,8 @@ export default function ParkingManagementPage() {
                 ? "Cảnh báo danh sách đen"
                 : securityAlert.type === "VEHICLE_TYPE_MISMATCH"
                 ? "Cảnh báo lệch loại xe"
+                : securityAlert.type === "UNMATCHED_EXIT" || securityAlert.type === "PARKING_CAMERA_ERROR"
+                ? "Lượt xe cần kiểm tra"
                 : "Cảnh báo lệch biển số"}
             </p>
             <p className="mt-0.5 text-xs font-semibold text-content-primary">{securityAlert.message}</p>
@@ -533,6 +599,7 @@ export default function ParkingManagementPage() {
               <tbody className="divide-y divide-border/60">
                 {sessions.map((item) => {
                   const isParked = item.status === "PARKED";
+                  const awaitingExit = isParked && Boolean(item.exit_detected_at);
                   const isResident = item.ticket_type === "RESIDENT";
                   const isMatch = item.is_plate_matched === 1;
 
@@ -541,7 +608,7 @@ export default function ParkingManagementPage() {
                       {/* Ảnh xe vào */}
                       <td className="py-3 px-3">
                         <div
-                          onClick={() => setSelectedSessionForDetail(item)}
+                          onClick={() => openSessionDetail(item)}
                           className="relative w-14 h-9 rounded-lg overflow-hidden border border-slate-300 bg-slate-200 cursor-pointer group"
                           title="Bấm để xem chi tiết ảnh chụp xe vào"
                         >
@@ -600,6 +667,8 @@ export default function ParkingManagementPage() {
                             <p>{item.exit_time?.split("T")[1]?.slice(0, 8) || item.exit_time}</p>
                             <p className="text-[10px] text-content-muted">{item.exit_time?.split("T")[0]}</p>
                           </div>
+                        ) : awaitingExit ? (
+                          <span className="text-[10px] font-semibold text-amber-700">Camera đã ghi nhận</span>
                         ) : (
                           <span className="text-content-muted text-[10px]">Chưa ra</span>
                         )}
@@ -615,7 +684,7 @@ export default function ParkingManagementPage() {
 
                       {/* Đối soát lúc ra */}
                       <td className="py-3 px-3">
-                        {item.exit_time ? (
+                        {item.exit_time || awaitingExit ? (
                           isMatch ? (
                             <span className="inline-flex items-center gap-1 text-[10px] font-bold text-status-success bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                               <CheckCircle2 className="w-3 h-3" /> Trùng khớp
@@ -643,7 +712,11 @@ export default function ParkingManagementPage() {
 
                       {/* Trạng thái */}
                       <td className="py-3 px-3">
-                        {isParked ? (
+                        {awaitingExit ? (
+                          <span className="inline-flex rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                            Chờ xác nhận ra
+                          </span>
+                        ) : isParked ? (
                           <span className="inline-flex items-center gap-1 text-[10px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-2 py-0.5 rounded animate-pulse">
                             <span className="w-1.5 h-1.5 rounded-full bg-blue-600"></span>
                             Trong bãi
@@ -660,16 +733,16 @@ export default function ParkingManagementPage() {
                         <div className="inline-flex items-center gap-1.5">
                           {isParked && (
                             <button
-                              onClick={() => openCheckOutForSession(item)}
+                              onClick={() => awaitingExit ? openSessionDetail(item) : openCheckOutForSession(item)}
                               className="px-2.5 py-1 bg-primary hover:bg-primary-hover text-white text-[11px] font-semibold rounded-lg flex items-center gap-1 transition-colors"
                               title="Check-out xe này ra khỏi bãi"
                             >
                               <LogOut className="w-3 h-3" />
-                              <span>Ra bãi</span>
+                              <span>{awaitingExit ? "Xác nhận" : "Ra bãi"}</span>
                             </button>
                           )}
                           <button
-                            onClick={() => setSelectedSessionForDetail(item)}
+                            onClick={() => openSessionDetail(item)}
                             className="p-1.5 rounded-lg border border-border text-content-muted hover:text-content-primary hover:bg-surface-muted transition-colors"
                             title="Xem chi tiết ảnh vào/ra và đối soát"
                           >
@@ -1104,7 +1177,7 @@ export default function ParkingManagementPage() {
       {/* MODAL CHI TIẾT PHIÊN GỬI XE & ĐỐI SOÁT ẢNH VÀO - RA */}
       {selectedSessionForDetail && (
         <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-surface border border-border rounded-2xl max-w-2xl w-full p-6 shadow-2xl space-y-4 animate-in fade-in zoom-in-95 duration-150">
+          <div className="max-h-[90dvh] w-full max-w-2xl space-y-4 overflow-y-auto rounded-2xl border border-border bg-surface p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between pb-3 border-b border-border">
               <div className="flex items-center gap-2.5">
                 <div className="p-2.5 rounded-xl bg-primary-light text-primary border border-primary-border">
@@ -1112,23 +1185,25 @@ export default function ParkingManagementPage() {
                 </div>
                 <div>
                   <h3 className="font-heading font-bold text-base text-content-primary">
-                    Đối Soát Ảnh Phiên Gửi Xe: {selectedSessionForDetail.plate_display || selectedSessionForDetail.plate_number}
+                    Bằng chứng phiên gửi xe · {selectedSessionForDetail.plate_display || selectedSessionForDetail.plate_number}
                   </h3>
                   <p className="text-xs text-content-muted">
                     Mã phiên: <span className="font-mono">{selectedSessionForDetail.id}</span>
                   </p>
                 </div>
               </div>
-              <button
-                onClick={() => setSelectedSessionForDetail(null)}
-                className="text-content-muted hover:text-content-primary p-1"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2">
+                <button type="button" aria-label="Cập nhật bằng chứng" onClick={() => void loadData()} disabled={isLoading} className="p-1 text-content-muted hover:text-content-primary">
+                  <RefreshCw className={`h-4 w-4 ${isLoading ? "animate-spin" : ""}`} />
+                </button>
+                <button type="button" aria-label="Đóng" onClick={() => setSelectedSessionForDetail(null)} className="p-1 text-content-muted hover:text-content-primary">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             {/* So sánh Side-by-Side Ảnh Vào vs Ảnh Ra */}
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               {/* Bên trái: Lượt vào */}
               <div className="p-3 bg-surface-muted rounded-xl border border-border space-y-2">
                 <div className="flex items-center justify-between text-xs font-bold text-status-success">
@@ -1154,6 +1229,12 @@ export default function ParkingManagementPage() {
                   <p>Cổng: <span className="text-content-primary font-medium">{selectedSessionForDetail.entry_gate_name || "Cổng chính"}</span></p>
                   <p>Độ tin cậy: <span className="font-bold text-emerald-600">{(selectedSessionForDetail.entry_confidence * 100).toFixed(0)}%</span></p>
                 </div>
+                <ParkingEvidenceVideo
+                  recordingId={selectedSessionForDetail.entry_recording_id}
+                  url={selectedSessionForDetail.entry_video_url}
+                  ptsMs={selectedSessionForDetail.entry_video_pts_ms}
+                  label="Video AI lượt vào"
+                />
               </div>
 
               {/* Bên phải: Lượt ra */}
@@ -1163,7 +1244,7 @@ export default function ParkingManagementPage() {
                     <LogOut className="w-3.5 h-3.5" /> 2. LƯỢT RA
                   </span>
                   <span className="font-mono text-[11px] text-content-muted">
-                    {selectedSessionForDetail.exit_time || "Chưa xuất bãi"}
+                    {selectedSessionForDetail.exit_time || selectedSessionForDetail.exit_detected_at?.replace("T", " ") || "Chưa xuất bãi"}
                   </span>
                 </div>
                 <div className="relative h-44 rounded-lg overflow-hidden border border-slate-300 bg-slate-900 flex items-center justify-center">
@@ -1181,7 +1262,7 @@ export default function ParkingManagementPage() {
                   <p>Cổng: <span className="text-content-primary font-medium">{selectedSessionForDetail.exit_gate_name || "--"}</span></p>
                   <p>
                     Đối soát:{" "}
-                    {selectedSessionForDetail.exit_time ? (
+                    {selectedSessionForDetail.exit_time || exitPending ? (
                       selectedSessionForDetail.is_plate_matched === 1 ? (
                         <span className="font-bold text-status-success">Trùng khớp 100%</span>
                       ) : (
@@ -1192,6 +1273,12 @@ export default function ParkingManagementPage() {
                     )}
                   </p>
                 </div>
+                <ParkingEvidenceVideo
+                  recordingId={selectedSessionForDetail.exit_recording_id}
+                  url={selectedSessionForDetail.exit_video_url}
+                  ptsMs={selectedSessionForDetail.exit_video_pts_ms}
+                  label="Video AI lượt ra"
+                />
               </div>
             </div>
 
@@ -1219,7 +1306,28 @@ export default function ParkingManagementPage() {
               </div>
             </div>
 
-            <div className="flex justify-end pt-2">
+            {confirmExitError && <p role="alert" className="text-xs text-status-error">{confirmExitError}</p>}
+            <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+              {exitPending && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => void handleReviewCameraExit(false)}
+                    disabled={isConfirmingExit}
+                    className="rounded-xl border border-border px-4 py-2 text-xs font-semibold text-content-secondary hover:bg-surface-muted disabled:opacity-50"
+                  >
+                    Bỏ lượt ra
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleReviewCameraExit(true)}
+                    disabled={isConfirmingExit}
+                    className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
+                  >
+                    {isConfirmingExit ? "Đang xử lý…" : requiresPayment ? "Xác nhận đã thu phí và cho xe ra" : "Xác nhận xe ra"}
+                  </button>
+                </>
+              )}
               <button
                 onClick={() => setSelectedSessionForDetail(null)}
                 className="px-4 py-2 bg-surface hover:bg-surface-muted text-content-primary text-xs font-semibold rounded-xl border border-border transition-colors"

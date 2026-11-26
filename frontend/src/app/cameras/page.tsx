@@ -43,6 +43,7 @@ function toPayload(camera: ParkingCamera, overrides?: Partial<CameraInput>): Cam
     resolution: camera.resolution,
     fps_limit: camera.fps_limit,
     is_active: camera.is_active,
+    parking_enabled: Boolean(camera.parking_enabled),
     ...overrides,
   };
 }

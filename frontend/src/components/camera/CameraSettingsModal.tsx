@@ -23,6 +23,7 @@ import {
   Zap,
 } from "lucide-react";
 import type { CameraDevice } from "@/lib/cameraApi";
+import type { CameraSettings } from "@/lib/cameraSettings";
 
 interface CameraSettingsModalProps {
   open: boolean;
@@ -34,35 +35,8 @@ interface CameraSettingsModalProps {
   setSource: (val: string) => void;
   onOpenAddHttpModal: () => void;
   onDeleteConfiguredCamera?: (id: string) => void;
-  onConfigChange?: (updated: {
-    min_votes?: number;
-    stride?: number;
-    ocr_mode?: "hybrid" | "easyocr" | "char";
-    save_db?: boolean;
-    save_video?: boolean;
-    duration_seconds?: number | null;
-    stream_max_fps?: number;
-    jpeg_quality?: number;
-    confidence_threshold?: number;
-  }) => void;
-  minVotes: number;
-  setMinVotes: (val: number) => void;
-  duration: string;
-  setDuration: (val: string) => void;
-  stride: number;
-  setStride: (val: number) => void;
-  ocrMode: "hybrid" | "easyocr" | "char";
-  setOcrMode: (val: "hybrid" | "easyocr" | "char") => void;
-  saveDb: boolean;
-  setSaveDb: (val: boolean) => void;
-  saveVideo: boolean;
-  setSaveVideo: (val: boolean) => void;
-  streamMaxFps?: number;
-  setStreamMaxFps?: (val: number) => void;
-  jpegQuality?: number;
-  setJpegQuality?: (val: number) => void;
-  confidenceThreshold?: number;
-  setConfidenceThreshold?: (val: number) => void;
+  settings: CameraSettings;
+  onConfigChange: (updated: Partial<CameraSettings>) => void;
   isRunning: boolean;
   busy: boolean;
   onStart: (e?: React.FormEvent) => Promise<void>;
@@ -79,52 +53,16 @@ export function CameraSettingsModal({
   setSource,
   onOpenAddHttpModal,
   onDeleteConfiguredCamera,
+  settings,
   onConfigChange,
-  minVotes,
-  setMinVotes,
-  duration,
-  setDuration,
-  stride,
-  setStride,
-  ocrMode,
-  setOcrMode,
-  saveDb,
-  setSaveDb,
-  saveVideo,
-  setSaveVideo,
-  streamMaxFps = 12,
-  setStreamMaxFps,
-  jpegQuality = 80,
-  setJpegQuality,
-  confidenceThreshold = 0.5,
-  setConfidenceThreshold,
   isRunning,
   busy,
   onStart,
   onStop,
 }: CameraSettingsModalProps) {
-  const [justApplied, setJustApplied] = useState(false);
   const [activeTab, setActiveTab] = useState<"cameras" | "ai" | "stream" | "storage">("cameras");
 
   if (!open) return null;
-
-  const triggerLiveUpdate = (updated: {
-    min_votes?: number;
-    stride?: number;
-    ocr_mode?: "hybrid" | "easyocr" | "char";
-    save_db?: boolean;
-    save_video?: boolean;
-    duration_seconds?: number | null;
-    stream_max_fps?: number;
-    jpeg_quality?: number;
-    confidence_threshold?: number;
-  }) => {
-    if (onConfigChange) {
-      onConfigChange(updated);
-      setJustApplied(true);
-      setTimeout(() => setJustApplied(false), 2000);
-    }
-  };
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-sm animate-in fade-in duration-150">
@@ -136,19 +74,11 @@ export function CameraSettingsModal({
               <Settings className="w-5 h-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h3 className="font-heading font-bold text-sm text-content-primary">
-                  Cấu hình Luồng Camera & Nhận diện AI
-                </h3>
-                {justApplied && (
-                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full animate-in fade-in duration-150">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                    Đã áp dụng ngay
-                  </span>
-                )}
-              </div>
+              <h3 className="font-heading font-bold text-sm text-content-primary">
+                Cấu hình Luồng Camera & Nhận diện AI
+              </h3>
               <p className="text-[11px] text-content-muted">
-                Tích chọn để bật camera tức thì · Thay đổi thông số tự động áp dụng ngay
+                Tích chọn để bật camera
               </p>
             </div>
           </div>
@@ -360,12 +290,8 @@ export function CameraSettingsModal({
                     Chế độ OCR Nhận Diện
                   </label>
                   <select
-                    value={ocrMode}
-                    onChange={(e) => {
-                      const val = e.target.value as "hybrid" | "easyocr" | "char";
-                      setOcrMode(val);
-                      triggerLiveUpdate({ ocr_mode: val });
-                    }}
+                    value={settings.ocr_mode}
+                    onChange={(e) => onConfigChange({ ocr_mode: e.target.value as CameraSettings["ocr_mode"] })}
                     className="w-full px-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary focus:outline-none focus:border-primary focus:bg-surface transition-colors"
                   >
                     <option value="char">Character (Nhanh - 30+ FPS)</option>
@@ -383,12 +309,8 @@ export function CameraSettingsModal({
                     Bước nhảy xử lý (Stride)
                   </label>
                   <select
-                    value={stride}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      setStride(val);
-                      triggerLiveUpdate({ stride: val });
-                    }}
+                    value={settings.stride}
+                    onChange={(e) => onConfigChange({ stride: Number(e.target.value) })}
                     className="w-full px-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary focus:outline-none focus:border-primary focus:bg-surface transition-colors font-mono"
                   >
                     <option value="1">1 (Mọi khung hình - Nặng CPU)</option>
@@ -413,11 +335,10 @@ export function CameraSettingsModal({
                     type="number"
                     min={1}
                     max={20}
-                    value={minVotes}
+                    value={settings.min_votes}
                     onChange={(e) => {
-                      const val = Math.max(1, Number(e.target.value) || 1);
-                      setMinVotes(val);
-                      triggerLiveUpdate({ min_votes: val });
+                      const minVotes = Math.trunc(e.target.valueAsNumber || 1);
+                      onConfigChange({ min_votes: Math.min(20, Math.max(1, minVotes)) });
                     }}
                     className="w-full px-3 py-2 text-xs font-mono bg-surface-muted border border-border rounded-xl text-content-primary focus:outline-none focus:border-primary focus:bg-surface transition-colors"
                   />
@@ -432,12 +353,8 @@ export function CameraSettingsModal({
                     Ngưỡng tin cậy (Confidence)
                   </label>
                   <select
-                    value={confidenceThreshold}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (setConfidenceThreshold) setConfidenceThreshold(val);
-                      triggerLiveUpdate({ confidence_threshold: val });
-                    }}
+                    value={settings.confidence_threshold}
+                    onChange={(e) => onConfigChange({ confidence_threshold: Number(e.target.value) })}
                     className="w-full px-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary focus:outline-none focus:border-primary focus:bg-surface transition-colors font-mono"
                   >
                     <option value="0.3">0.3 (Nhạy cao - nhận diện xa)</option>
@@ -464,12 +381,8 @@ export function CameraSettingsModal({
                     Tốc độ truyền hình ảnh (Stream FPS)
                   </label>
                   <select
-                    value={streamMaxFps}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (setStreamMaxFps) setStreamMaxFps(val);
-                      triggerLiveUpdate({ stream_max_fps: val });
-                    }}
+                    value={settings.stream_max_fps}
+                    onChange={(e) => onConfigChange({ stream_max_fps: Number(e.target.value) })}
                     className="w-full px-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary focus:outline-none focus:border-primary focus:bg-surface transition-colors font-mono"
                   >
                     <option value="8">8 FPS (Rất nhẹ, tiết kiệm CPU)</option>
@@ -489,12 +402,8 @@ export function CameraSettingsModal({
                     Chất lượng nén hình ảnh (JPEG Quality)
                   </label>
                   <select
-                    value={jpegQuality}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (setJpegQuality) setJpegQuality(val);
-                      triggerLiveUpdate({ jpeg_quality: val });
-                    }}
+                    value={settings.jpeg_quality}
+                    onChange={(e) => onConfigChange({ jpeg_quality: Number(e.target.value) })}
                     className="w-full px-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary focus:outline-none focus:border-primary focus:bg-surface transition-colors font-mono"
                   >
                     <option value="60">60% (Nén cao - tiết kiệm băng thông)</option>
@@ -524,11 +433,8 @@ export function CameraSettingsModal({
                   </span>
                   <input
                     type="checkbox"
-                    checked={saveDb}
-                    onChange={(e) => {
-                      setSaveDb(e.target.checked);
-                      triggerLiveUpdate({ save_db: e.target.checked });
-                    }}
+                    checked={settings.save_db}
+                    onChange={(e) => onConfigChange({ save_db: e.target.checked })}
                     className="w-4 h-4 rounded accent-primary cursor-pointer"
                   />
                 </label>
@@ -539,11 +445,8 @@ export function CameraSettingsModal({
                   </span>
                   <input
                     type="checkbox"
-                    checked={saveVideo}
-                    onChange={(e) => {
-                      setSaveVideo(e.target.checked);
-                      triggerLiveUpdate({ save_video: e.target.checked });
-                    }}
+                    checked={settings.save_video}
+                    onChange={(e) => onConfigChange({ save_video: e.target.checked })}
                     className="w-4 h-4 rounded accent-primary cursor-pointer"
                   />
                 </label>
@@ -557,11 +460,10 @@ export function CameraSettingsModal({
                 <input
                   type="number"
                   min={1}
-                  value={duration}
+                  value={settings.duration_seconds ?? ""}
                   onChange={(e) => {
-                    const val = e.target.value;
-                    setDuration(val);
-                    triggerLiveUpdate({ duration_seconds: val ? Number(val) : null });
+                    const seconds = e.target.valueAsNumber;
+                    onConfigChange({ duration_seconds: seconds > 0 ? seconds : null });
                   }}
                   placeholder="Để trống = Chạy liên tục vô hạn"
                   className="w-full px-3 py-2 text-xs font-mono bg-surface-muted border border-border rounded-xl text-content-primary focus:outline-none focus:border-primary focus:bg-surface transition-colors"
@@ -573,11 +475,11 @@ export function CameraSettingsModal({
             </div>
           )}
 
-          {/* Banner thông báo tự động áp dụng */}
+          {/* Ghi chú lưu cài đặt */}
           <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
-              Mọi thay đổi thông số sẽ <b>tự động áp dụng ngay tức thì</b> cho tất cả các camera đang chạy mà không cần khởi động lại.
+              Cài đặt được lưu tự động trên trình duyệt này và dùng cho lần bật camera tiếp theo.
             </span>
           </div>
 

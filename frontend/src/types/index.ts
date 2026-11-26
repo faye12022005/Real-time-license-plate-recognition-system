@@ -55,7 +55,9 @@ export interface PlateRecord {
   video_time_str: string;      // Định dạng phút:giây (VD: "01:24")
   timestamp: string;           // Thời điểm phát hiện (ISO 8601)
   speed_kmh?: number;          // Vận tốc ước tính (km/h)
-  video_url?: string;          // URL video nguồn phát bằng chứng
+  video_url?: string;          // URL video nguồn
+  processed_video_url?: string; // URL video bằng chứng đã gắn nhãn AI
+  capture_duration_seconds?: number | null;
 }
 
 // Bản ghi kết quả Truy vết Biển số (Vehicle Trace Profile)
@@ -128,6 +130,7 @@ export interface ParkingCamera {
   resolution: string;
   fps_limit: number;
   is_active: number;
+  parking_enabled?: number;
   last_heartbeat?: string;
   created_at: string;
   updated_at: string;
@@ -143,6 +146,7 @@ export interface CameraInput {
   resolution: string;
   fps_limit: number;
   is_active: number;
+  parking_enabled?: boolean;
 }
 
 /** Kết quả kiểm tra tín hiệu camera (POST /parking/cameras/{id}/test). */
@@ -187,6 +191,9 @@ export interface ParkingSession {
   entry_snapshot_url: string;    // Tấm ảnh toàn cảnh xe lúc vào
   entry_plate_crop_url: string;   // Ảnh crop cận cảnh biển số
   entry_confidence: number;
+  entry_recording_id?: string | null;
+  entry_video_url?: string | null;
+  entry_video_pts_ms?: number | null;
 
   // Lượt ra (Exit)
   exit_time?: string;
@@ -195,6 +202,11 @@ export interface ParkingSession {
   exit_snapshot_url?: string;     // Tấm ảnh toàn cảnh xe lúc ra
   exit_plate_crop_url?: string;   // Ảnh crop cận cảnh biển số lúc ra
   exit_plate_number?: string;
+  exit_detected_at?: string | null;
+  exit_record_id?: string | null;
+  exit_recording_id?: string | null;
+  exit_video_url?: string | null;
+  exit_video_pts_ms?: number | null;
   is_plate_matched?: number;      // 1 = Trùng khớp, 0 = Lệch biển số
 
   // Cư dân & Cước phí

@@ -99,9 +99,14 @@ def list_jobs(limit: int = Query(default=100, ge=1, le=500)) -> list[dict]:
     return [job_payload(j) for j in sorted(jobs.values(), key=lambda j: j["created_at"], reverse=True)[:limit]]
 
 
+def _get_upload_job(job_id: str) -> dict | None:
+    job = get_video_job(job_id)
+    return job if job and job.get("source_type", "upload") == "upload" else None
+
+
 @router.get("/jobs/{job_id}")
 def get_job(job_id: str) -> dict:
-    job = get_video_job(job_id)
+    job = _get_upload_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Video job not found.")
     return job_payload(job)
@@ -111,7 +116,7 @@ def get_job(job_id: str) -> dict:
 def get_job_records(job_id: str) -> list[dict]:
     records = video_manager.get_records(job_id)
     if records is None:
-        if get_video_job(job_id) is None:
+        if _get_upload_job(job_id) is None:
             raise HTTPException(status_code=404, detail="Video job not found.")
         records = [record_payload(r) for r in list_plates(job_id=job_id)]
     return records
@@ -217,7 +222,7 @@ class DeleteJobsRequest(BaseModel):
 
 
 def _delete_jobs(job_ids: list[str]) -> int:
-    jobs = {j: get_video_job(j) for j in dict.fromkeys(job_ids)}
+    jobs = {j: _get_upload_job(j) for j in dict.fromkeys(job_ids)}
     try:
         video_manager.remove_jobs(list(jobs))
     except ValueError as exc:
@@ -262,7 +267,7 @@ def delete_job(job_id: str) -> dict:
 def get_video_file(job_id: str) -> FileResponse:
     path = video_manager.video_path(job_id)
     if path is None:
-        path = _uploaded_path(get_video_job(job_id) or {})
+        path = _uploaded_path(_get_upload_job(job_id) or {})
     if path is None or not path.is_file():
         raise HTTPException(status_code=404, detail="Uploaded video not found.")
     media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"

@@ -4,6 +4,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
+from api.camera_recordings import attach_legacy_camera_videos
 from api.video_manager import video_manager
 from api.serializers import record_payload, media_url
 from src.utils.plate_validator import normalize_plate
@@ -41,7 +42,9 @@ def get_plate_records(
         if q and normalize_plate(q) not in normalize_plate(record.get("plate_number", "")):
             continue
         records.setdefault(record["id"], record)
-    return sorted(records.values(), key=lambda r: str(r.get("timestamp", "")), reverse=True)
+    results = sorted(records.values(), key=lambda r: str(r.get("timestamp", "")), reverse=True)
+    attach_legacy_camera_videos(results)
+    return results
 
 
 @router.delete("/records/{plate_id}")
@@ -94,6 +97,7 @@ def trace_vehicle_plate(
     for summary in results:
         summary["records"] = [record_payload(r) for r in summary["records"]]
         summary["best_crop_image_url"] = media_url(summary.get("best_crop_image_url"))
+    attach_legacy_camera_videos([record for summary in results for record in summary["records"]])
     return results
 
 

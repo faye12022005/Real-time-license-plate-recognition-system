@@ -25,6 +25,7 @@ from api.camera_preview import (
     discover_local_cameras,
     preview_manager,
 )
+from api.camera_recordings import get_camera_recording, list_camera_recordings
 from src.utils.camera_store import (
     load_saved_cameras,
     remove_camera,
@@ -385,6 +386,19 @@ def camera_status() -> dict:
 @router.get("/records", summary="Biển số đã xác nhận từ tất cả camera đang chạy")
 def camera_records() -> dict:
     return {"records": manager.records()}
+
+
+@router.get("/recordings", summary="Danh sách video nhận diện đã ghi từ camera")
+def camera_recordings() -> list[dict]:
+    return list_camera_recordings()
+
+
+@router.get("/recordings/{recording_id}", summary="Video camera và các mốc nhận diện biển số")
+def camera_recording(recording_id: str) -> dict:
+    recording = get_camera_recording(recording_id)
+    if recording is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy video camera đã lưu.")
+    return recording
 
 
 @router.get("/snapshot", summary="Ảnh JPEG nhận diện mới nhất")

@@ -1,5 +1,8 @@
+import type { PlateRecord } from "@/types";
+import { BACKEND_ORIGIN } from "./endpoints";
+
 const API_ORIGIN =
-  process.env.NEXT_PUBLIC_API_ORIGIN || "http://localhost:8000";
+  process.env.NEXT_PUBLIC_API_ORIGIN || BACKEND_ORIGIN;
 const CAMERA_BASE = `${API_ORIGIN}/api/cameras`;
 
 export interface CameraPlateRecord {
@@ -46,6 +49,20 @@ export interface CameraStatusResponse {
   sessions?: CameraSession[];
   active_sources?: string[];
 }
+
+export interface CameraRecording {
+  id: string;
+  job_id: string;
+  camera_name: string;
+  created_at: string;
+  completed_at?: string | null;
+  duration_seconds?: number | null;
+  capture_duration_seconds?: number | null;
+  detected_plates_count: number;
+  processed_video_url: string;
+}
+
+export type CameraRecordingDetail = CameraRecording & { records: PlateRecord[] };
 
 export interface CameraDevice {
   id?: string;
@@ -178,6 +195,19 @@ export async function getCameraStatus(): Promise<CameraStatusResponse> {
   return parseResponse<CameraStatusResponse>(response);
 }
 
+export async function getCameraRecordings(signal?: AbortSignal): Promise<CameraRecording[]> {
+  const response = await fetch(`${CAMERA_BASE}/recordings`, { cache: "no-store", signal });
+  return parseResponse<CameraRecording[]>(response);
+}
+
+export async function getCameraRecording(id: string, signal?: AbortSignal): Promise<CameraRecordingDetail> {
+  const response = await fetch(`${CAMERA_BASE}/recordings/${encodeURIComponent(id)}`, {
+    cache: "no-store",
+    signal,
+  });
+  return parseResponse<CameraRecordingDetail>(response);
+}
+
 export async function discoverCameras(
   refresh = false,
   maxIndex = 6,
@@ -282,12 +312,17 @@ export function cameraPreviewSnapshotUrl(index: number | string): string {
   return `${CAMERA_BASE}/previews/${index}/snapshot`;
 }
 
-export function cameraStreamUrl(sourceOrSessionId?: string): string {
-  if (!sourceOrSessionId) return `${CAMERA_BASE}/stream`;
-  if (sourceOrSessionId.startsWith("cam-")) {
-    return `${CAMERA_BASE}/stream?session_id=${encodeURIComponent(sourceOrSessionId)}`;
+export function cameraStreamUrl(sourceOrSessionId?: string, streamKey?: number): string {
+  const params = new URLSearchParams();
+  if (sourceOrSessionId) {
+    const parameter = sourceOrSessionId.startsWith("cam-") ? "session_id" : "source";
+    params.set(parameter, sourceOrSessionId);
   }
-  return `${CAMERA_BASE}/stream?source=${encodeURIComponent(sourceOrSessionId)}`;
+  if (streamKey !== undefined) {
+    params.set("t", String(streamKey));
+  }
+  const query = params.toString();
+  return `${CAMERA_BASE}/stream${query ? `?${query}` : ""}`;
 }
 
 export function mediaUrl(path?: string): string {
