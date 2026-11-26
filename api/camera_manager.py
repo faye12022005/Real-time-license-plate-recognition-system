@@ -35,6 +35,7 @@ class CameraStartOptions:
     jpeg_quality: int = 80
     ocr_mode: str = "char"
     stride: int = 2
+    confidence_threshold: float = settings.PLATE_CONFIDENCE
 
 
 class CameraSession:
@@ -90,6 +91,7 @@ class CameraSession:
                 ocr_mode=self.options.ocr_mode,
                 stride=self.options.stride,
                 min_votes=self.options.min_votes,
+                plate_confidence=getattr(self.options, "confidence_threshold", settings.PLATE_CONFIDENCE),
                 save_crops=True,
             )
             self.pipeline = pipeline
@@ -242,6 +244,9 @@ class CameraSession:
                 pipeline.stride = max(1, int(kwargs["stride"]))
             if "min_votes" in kwargs and kwargs["min_votes"] is not None:
                 pipeline.min_votes = max(1, int(kwargs["min_votes"]))
+            if "confidence_threshold" in kwargs and kwargs["confidence_threshold"] is not None:
+                if hasattr(pipeline, "plate_detector") and hasattr(pipeline.plate_detector, "confidence"):
+                    pipeline.plate_detector.confidence = float(kwargs["confidence_threshold"])
             if "ocr_mode" in kwargs and kwargs["ocr_mode"] is not None:
                 mode = str(kwargs["ocr_mode"])
                 if mode != getattr(pipeline, "ocr_mode", ""):

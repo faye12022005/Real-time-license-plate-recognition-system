@@ -15,23 +15,75 @@ CONFIG_FILE = Path("config/camera_config.json")
 _store_lock = threading.Lock()
 
 
+def normalize_stream_url(url: str) -> str:
+    """Standardize camera stream inputs into valid OpenCV stream targets.
+
+    Handles:
+    - Pure integer or digit string: local webcam index ("0" -> "0")
+    - Raw IP:Port like "192.168.1.15:8080" -> "http://192.168.1.15:8080/video"
+    - IP Webcam Android root "http://192.168.1.15:8080" -> "http://192.168.1.15:8080/video"
+    - DroidCam root "http://192.168.1.15:4747" -> "http://192.168.1.15:4747/video"
+    - Keeps full RTSP, HTTPS, or specific paths as provided.
+    """
+    clean = str(url).strip()
+    if not clean:
+        return ""
+    if clean.isdigit():
+        return clean
+
+    # If starts with IP and port without scheme, prepend http://
+    import re
+    if re.match(r"^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}(:\d+)?(/.*)?$", clean):
+        clean = f"http://{clean}"
+
+    low = clean.lower()
+    if low.startswith("http://") or low.startswith("https://"):
+        from urllib.parse import urlsplit, urlunsplit
+        parsed = urlsplit(clean)
+        path = parsed.path.strip("/")
+        # If no path specified or just root "/", append typical mobile streaming path
+        if not path:
+            if parsed.port in (8080, 8081, 4747) or not parsed.port:
+                # Default to /video for Android IP Webcam and DroidCam
+                return urlunsplit((parsed.scheme, parsed.netloc, "/video", parsed.query, parsed.fragment))
+
+    return clean
+
+
 def test_stream_connection(url: str, timeout: float = 6.0) -> Dict[str, Any]:
     """Verify whether a webcam device ID, RTSP or HTTP stream URL is connectable and delivers frames.
 
     Runs in a dedicated thread with a strict timeout so network stalls never hang the caller.
+    Automatically tries normalized mobile streaming endpoints if raw URL fails.
     """
-    clean_url = str(url).strip()
-    if not clean_url:
+    raw_url = str(url).strip()
+    if not raw_url:
         return {
             "ok": False,
             "connected": False,
             "width": 0,
             "height": 0,
             "fps": 0.0,
+            "normalized_url": "",
             "message": "Đường dẫn camera không được để trống.",
         }
 
-    source: Any = int(clean_url) if clean_url.isdigit() else clean_url
+    norm_url = normalize_stream_url(raw_url)
+    candidate_urls = [norm_url]
+    if norm_url != raw_url:
+        candidate_urls.append(raw_url)
+    if norm_url.lower().startswith("http") and not norm_url.endswith("/video"):
+        candidate_urls.append(f"{norm_url.rstrip('/')}/video")
+    if norm_url.lower().startswith("http") and not norm_url.endswith("/mjpegfeed"):
+        candidate_urls.append(f"{norm_url.rstrip('/')}/mjpegfeed")
+
+    # Deduplicate while preserving order
+    seen = set()
+    test_urls = []
+    for u in candidate_urls:
+        if u not in seen:
+            seen.add(u)
+            test_urls.append(u)
 
     result: Dict[str, Any] = {
         "ok": False,
@@ -39,53 +91,60 @@ def test_stream_connection(url: str, timeout: float = 6.0) -> Dict[str, Any]:
         "width": 0,
         "height": 0,
         "fps": 0.0,
+        "normalized_url": norm_url,
         "message": "Không thể kết nối.",
     }
 
     def _worker() -> None:
-        cap = None
-        try:
-            cap = cv2.VideoCapture(source)
+        import sys
+        for target in test_urls:
+            source: Any = int(target) if str(target).isdigit() else target
+            cap = None
             try:
-                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
-            except Exception:
-                pass
-
-            if not cap.isOpened():
-                result["message"] = f"Không thể mở luồng camera: {clean_url}"
-                return
-
-            # Read up to 5 frames to confirm valid video delivery
-            frame = None
-            for _ in range(5):
-                ret, temp_frame = cap.read()
-                if ret and temp_frame is not None and temp_frame.size > 0:
-                    frame = temp_frame
-                    break
-                time.sleep(0.1)
-
-            if frame is not None:
-                h, w = frame.shape[:2]
-                raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
-                fps = round(raw_fps, 1) if 0 < raw_fps <= 120 else 25.0
-                result["ok"] = True
-                result["connected"] = True
-                result["width"] = int(w)
-                result["height"] = int(h)
-                result["fps"] = fps
-                result["message"] = f"Kết nối camera thành công ({w}x{h} @ {fps}fps)"
-            else:
-                result["message"] = (
-                    "Camera đã kết nối nhưng không truyền được tín hiệu khung hình video."
-                )
-        except Exception as exc:
-            result["message"] = f"Lỗi kết nối camera: {exc}"
-        finally:
-            if cap is not None:
-                try:
+                cap = cv2.VideoCapture(source)
+                if not cap.isOpened() and sys.platform == "win32" and isinstance(source, int):
                     cap.release()
+                    cap = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+
+                try:
+                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
                 except Exception:
                     pass
+
+                if not cap.isOpened():
+                    continue
+
+                # Read up to 5 frames to confirm valid video delivery
+                frame = None
+                for _ in range(5):
+                    ret, temp_frame = cap.read()
+                    if ret and temp_frame is not None and temp_frame.size > 0:
+                        frame = temp_frame
+                        break
+                    time.sleep(0.1)
+
+                if frame is not None:
+                    h, w = frame.shape[:2]
+                    raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+                    fps = round(raw_fps, 1) if 0 < raw_fps <= 120 else 25.0
+                    result["ok"] = True
+                    result["connected"] = True
+                    result["width"] = int(w)
+                    result["height"] = int(h)
+                    result["fps"] = fps
+                    result["normalized_url"] = str(target)
+                    result["message"] = f"Kết nối camera thành công ({w}x{h} @ {fps}fps)"
+                    return
+            except Exception as exc:
+                result["message"] = f"Lỗi kết nối camera: {exc}"
+            finally:
+                if cap is not None:
+                    try:
+                        cap.release()
+                    except Exception:
+                        pass
+        if not result["connected"]:
+            result["message"] = f"Không thể mở luồng camera từ nguồn: {norm_url}"
 
     probe_thread = threading.Thread(target=_worker, name="probe-camera-stream", daemon=True)
     probe_thread.start()
@@ -98,6 +157,7 @@ def test_stream_connection(url: str, timeout: float = 6.0) -> Dict[str, Any]:
             "width": 0,
             "height": 0,
             "fps": 0.0,
+            "normalized_url": norm_url,
             "message": (
                 f"Hết thời gian chờ phản hồi ({timeout:.0f}s). "
                 "Vui lòng kiểm tra lại địa chỉ IP, cổng (port) hoặc mạng Wi-Fi."

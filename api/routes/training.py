@@ -102,7 +102,7 @@ def start_training(req: TrainRequest, background_tasks: BackgroundTasks):
     return {
         "status": "accepted",
         "message": f"Đã bắt đầu huấn luyện mô hình {req.model} ({req.epochs} epochs, batch {req.batch_size})",
-        "config": req.dict(),
+        "config": req.model_dump(),
     }
 
 

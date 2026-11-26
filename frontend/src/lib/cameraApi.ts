@@ -70,6 +70,7 @@ export interface CameraDiscoveryResponse {
   max_index: number;
   cached?: boolean;
   ai_in_use?: number | null;
+  lan_ip?: string;
 }
 
 export interface CameraPreviewSession {
@@ -93,6 +94,8 @@ export interface StartCameraPayload {
   save_db?: boolean;
   save_video?: boolean;
   stream_max_fps?: number;
+  jpeg_quality?: number;
+  confidence_threshold?: number;
   ocr_mode?: "hybrid" | "easyocr" | "char";
   stride?: number;
 }
@@ -103,6 +106,7 @@ export interface TestStreamResult {
   width: number;
   height: number;
   fps: number;
+  normalized_url?: string;
   message: string;
 }
 

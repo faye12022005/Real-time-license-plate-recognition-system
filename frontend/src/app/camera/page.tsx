@@ -33,16 +33,15 @@ import { SafePlateImage } from "@/components/shared/SafePlateImage";
 import { CameraSettingsModal } from "@/components/camera/CameraSettingsModal";
 import { AddHttpCameraModal } from "@/components/camera/AddHttpCameraModal";
 import {
-  cameraPreviewStreamUrl,
   cameraStreamUrl,
   deleteConfiguredCamera,
   discoverCameras,
   getCameraStatus,
   mediaUrl,
   startCamera,
-  startCameraPreviews,
   stopCamera,
-  stopCameraPreviews,
+  syncActiveCameras,
+  updateLiveCameraConfig,
   type CameraDevice,
   type CameraPlateRecord,
   type CameraSession,
@@ -78,8 +77,12 @@ export default function CameraPage() {
   const [ocrMode, setOcrMode] = useState<"hybrid" | "easyocr" | "char">("char");
   const [saveDb, setSaveDb] = useState(false);
   const [saveVideo, setSaveVideo] = useState(false);
+  const [streamMaxFps, setStreamMaxFps] = useState(12);
+  const [jpegQuality, setJpegQuality] = useState(80);
+  const [confidenceThreshold, setConfidenceThreshold] = useState(0.5);
+  const [lanIp, setLanIp] = useState<string>("192.168.1.137");
 
-  // Trạng thái phiên chạy (Hỗ trợ đơn & đa camera)
+  // Trạng thái phiên chạy (Hỗ trợ đa camera độc lập)
   const [session, setSession] = useState<CameraSession | null>(null);
   const [sessions, setSessions] = useState<CameraSession[]>([]);
   const [recordsList, setRecordsList] = useState<CameraPlateRecord[]>([]);
@@ -103,11 +106,6 @@ export default function CameraPage() {
   const [isCameraDropdownOpen, setIsCameraDropdownOpen] = useState(false);
   const cameraDropdownRef = useRef<HTMLDivElement>(null);
 
-  // Xem trước camera (khi chưa bấm Bắt đầu)
-  const [previewBusy, setPreviewBusy] = useState(false);
-  const [previewErrors, setPreviewErrors] = useState<Record<string, string | null>>({});
-  const [previewNonce, setPreviewNonce] = useState(0);
-
   // Đóng dropdown khi click ra ngoài
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -129,32 +127,26 @@ export default function CameraPage() {
       setScanError(null);
       try {
         const payload = await discoverCameras(refresh, 6);
+        if (payload.lan_ip) {
+          setLanIp(payload.lan_ip);
+        }
         const localList: CameraDevice[] = (payload.devices || []).map((d) => ({
           ...d,
           source: String(d.index),
-          name: `Webcam #${d.index}`,
+          name: d.name || `Camera #${d.index}`,
           type: "local",
         }));
 
         const configuredList: CameraDevice[] = (payload.configured_cameras || []).map((c) => ({
           ...c,
           is_configured: true,
+          name: c.name || `Camera IP (${c.source})`,
           type: (c.source || "").toLowerCase().startsWith("http") ? "http" : "rtsp",
         }));
 
         const combined = [...localList, ...configuredList];
         setDevices(combined);
         setOsCameraNames(payload.os_names || []);
-
-        // Nếu chưa chọn camera nào và có camera khả dụng, tự chọn cái đầu tiên
-        setSelectedCameras((prev) => {
-          if (prev.length === 0 && combined.length > 0) {
-            const firstSource = String(combined[0].source || combined[0].index);
-            setSource(firstSource);
-            return [firstSource];
-          }
-          return prev;
-        });
       } catch (err) {
         setScanError(
           err instanceof Error
@@ -182,12 +174,15 @@ export default function CameraPage() {
       } else {
         setSessions([]);
       }
+      if (status.active_sources && status.active_sources.length > 0) {
+        setSelectedCameras(status.active_sources);
+      }
     } catch {
       setBackendOnline(false);
     }
   }, []);
 
-  // Tải danh sách biển số đã nhận diện từ các camera
+  // Tải danh sách biển số đã nhận diện từ tất cả camera
   const refreshRecords = useCallback(async () => {
     try {
       const response = await fetch(`${cameraStreamUrl()}`.replace("/stream", "/records"), {
@@ -212,7 +207,7 @@ export default function CameraPage() {
   }, [scanCameras, refreshStatus, refreshRecords]);
 
   // Polling chu kỳ 1.5s khi camera đang chạy
-  const isRunning = active || (session ? session.status === "starting" || session.status === "running" : false);
+  const isRunning = active || sessions.length > 0 || (session ? session.status === "starting" || session.status === "running" : false);
 
   useEffect(() => {
     if (!isRunning) return;
@@ -223,25 +218,88 @@ export default function CameraPage() {
     return () => clearInterval(interval);
   }, [isRunning, refreshStatus, refreshRecords]);
 
-  // Toggle tick chọn camera
-  const toggleCamera = (sourceOrIndex: string) => {
+  // HÀM QUAN TRỌNG: TÍCH VÀO CAMERA NÀO BẬT LIỀN CAMERA ĐÓ TỨC THÌ
+  const toggleCamera = async (sourceOrIndex: string) => {
     const key = String(sourceOrIndex).trim();
-    setSelectedCameras((prev) => {
-      let next: string[];
-      if (prev.includes(key)) {
-        next = prev.filter((k) => k !== key);
+    let nextSelected: string[];
+    if (selectedCameras.includes(key)) {
+      nextSelected = selectedCameras.filter((k) => k !== key);
+    } else {
+      if (selectedCameras.length >= MAX_SELECTED_CAMERAS) {
+        setError(`Chỉ có thể chọn tối đa ${MAX_SELECTED_CAMERAS} camera cùng lúc.`);
+        return;
+      }
+      nextSelected = [...selectedCameras, key];
+    }
+    setSelectedCameras(nextSelected);
+    if (nextSelected.length > 0) {
+      setSource(nextSelected[nextSelected.length - 1]);
+    }
+
+    setBusy(true);
+    setError(null);
+    try {
+      if (nextSelected.length === 0) {
+        // Tắt hết camera
+        await stopCamera();
+        setActive(false);
+        setSessions([]);
+        setSession(null);
+        setDevices((prev) => prev.map((d) => ({ ...d, in_use: false })));
       } else {
-        if (prev.length >= MAX_SELECTED_CAMERAS) {
-          setError(`Chỉ có thể chọn tối đa ${MAX_SELECTED_CAMERAS} camera cùng lúc.`);
-          return prev;
-        }
-        next = [...prev, key];
+        // Bật ngay lập tức danh sách camera đã chọn
+        const res = await syncActiveCameras({
+          sources: nextSelected,
+          min_votes: minVotes,
+          duration_seconds: duration ? Number(duration) : null,
+          save_db: saveDb,
+          save_video: saveVideo,
+          reconnect_attempts: 10,
+          stream_max_fps: streamMaxFps,
+          jpeg_quality: jpegQuality,
+          confidence_threshold: confidenceThreshold,
+          ocr_mode: ocrMode,
+          stride,
+        });
+        setActive(true);
+        setSession(res.session);
+        setSessions(res.sessions && res.sessions.length > 0 ? res.sessions : res.session ? [res.session] : []);
+        setStreamKey((v) => v + 1);
+        setDevices((prev) =>
+          prev.map((device) => {
+            const devKey = String(device.source || device.index);
+            return {
+              ...device,
+              in_use: nextSelected.includes(devKey),
+            };
+          })
+        );
       }
-      if (next.length > 0) {
-        setSource(next[next.length - 1]);
-      }
-      return next;
-    });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Lỗi khi cập nhật camera.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // ÁP DỤNG CẤU HÌNH TỰ ĐỘNG NGAY LẬP TỨC KHI THAY ĐỔI
+  const handleConfigChange = async (updated: {
+    min_votes?: number;
+    stride?: number;
+    ocr_mode?: "hybrid" | "easyocr" | "char";
+    save_db?: boolean;
+    save_video?: boolean;
+    duration_seconds?: number | null;
+    stream_max_fps?: number;
+    jpeg_quality?: number;
+    confidence_threshold?: number;
+  }) => {
+    try {
+      await updateLiveCameraConfig(updated);
+      setStreamKey((v) => v + 1);
+    } catch {
+      // Ignored
+    }
   };
 
   // Callback khi thêm camera HTTP thành công
@@ -254,12 +312,8 @@ export default function CameraPage() {
       return [...prev, newDevice];
     });
     const newSource = String(newDevice.source || newDevice.index);
-    setSelectedCameras((prev) => {
-      if (prev.includes(newSource)) return prev;
-      if (prev.length >= MAX_SELECTED_CAMERAS) return prev;
-      return [...prev, newSource];
-    });
-    setSource(newSource);
+    // Bật ngay camera vừa thêm!
+    void toggleCamera(newSource);
   };
 
   // Xóa camera đã cấu hình
@@ -267,17 +321,17 @@ export default function CameraPage() {
     try {
       await deleteConfiguredCamera(id);
       setDevices((prev) => prev.filter((d) => d.id !== id && String(d.index) !== id));
-      setSelectedCameras((prev) => prev.filter((k) => k !== id));
+      if (selectedCameras.includes(id)) {
+        void toggleCamera(id);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lỗi khi xóa camera.");
     }
   };
 
-  // Bắt đầu nhận diện AI cho các camera được tích chọn
+  // Bắt đầu thủ công (nếu cần)
   const handleStart = async (event?: React.FormEvent) => {
     if (event) event.preventDefault();
-
-    // Lấy danh sách các camera đang được tích chọn
     const targetSources = selectedCameras.length > 0 ? selectedCameras : [source.trim()];
     const cleanSources = targetSources.filter(Boolean);
 
@@ -290,45 +344,38 @@ export default function CameraPage() {
     setError(null);
     setStreamError({});
 
-    // Dừng các preview nếu có
     try {
-      const numericIndices = cleanSources
-        .filter((s) => /^\d+$/.test(s))
-        .map(Number);
-      if (numericIndices.length > 0) {
-        await stopCameraPreviews(numericIndices);
-      }
-    } catch {
-      // Ignored
-    }
-
-    try {
-      const res = await startCamera({
+      const res = await syncActiveCameras({
         sources: cleanSources,
-        source: cleanSources[0],
         min_votes: minVotes,
         duration_seconds: duration ? Number(duration) : null,
         save_db: saveDb,
         save_video: saveVideo,
         reconnect_attempts: 10,
-        stream_max_fps: 12,
+        stream_max_fps: streamMaxFps,
+        jpeg_quality: jpegQuality,
+        confidence_threshold: confidenceThreshold,
         ocr_mode: ocrMode,
         stride,
       });
 
       setSession(res.session);
-      setSessions(res.sessions && res.sessions.length > 0 ? res.sessions : [res.session]);
+      setSessions(
+        res.sessions && res.sessions.length > 0
+          ? res.sessions
+          : res.session
+          ? [res.session]
+          : []
+      );
       setActive(true);
       setStreamKey((value) => value + 1);
 
-      // Cập nhật trạng thái in_use
       setDevices((previous) =>
         previous.map((device) => {
           const devKey = String(device.source || device.index);
           return {
             ...device,
             in_use: cleanSources.includes(devKey),
-            previewing: false,
           };
         })
       );
@@ -350,6 +397,7 @@ export default function CameraPage() {
       }
       setActive(false);
       setSessions([]);
+      setSelectedCameras([]);
       setStreamKey((value) => value + 1);
       setDevices((previous) =>
         previous.map((device) => ({ ...device, in_use: false }))
@@ -411,7 +459,7 @@ export default function CameraPage() {
 
           {/* Nhóm Nút Tác Vụ Trên Header */}
           <div className="flex items-center gap-2 shrink-0">
-            {/* DROPDOWN: Chọn Camera (Webcam + HTTP/IP) */}
+            {/* DROPDOWN: Chọn Camera (Tích vào bật liền) */}
             <div className="relative" ref={cameraDropdownRef}>
               <button
                 type="button"
@@ -421,7 +469,7 @@ export default function CameraPage() {
                     ? "border-primary bg-primary-light text-primary shadow-xs"
                     : "border-border bg-surface hover:bg-surface-muted text-content-primary"
                 }`}
-                title="Chọn các camera cần bật nhận diện hoặc xem trước"
+                title="Tích chọn camera để bật ngay lập tức"
               >
                 <Camera className="w-3.5 h-3.5" />
                 <span>
@@ -445,7 +493,7 @@ export default function CameraPage() {
                         Danh sách Camera
                       </p>
                       <p className="text-[10px] text-content-muted">
-                        Tick chọn camera để bật đồng thời ({selectedCameras.length}/{MAX_SELECTED_CAMERAS})
+                        Tích chọn để bật liền camera ({selectedCameras.length}/{MAX_SELECTED_CAMERAS})
                       </p>
                     </div>
                     <button
@@ -491,7 +539,7 @@ export default function CameraPage() {
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                onChange={() => toggleCamera(devKey)}
+                                onChange={() => void toggleCamera(devKey)}
                                 className="w-3.5 h-3.5 rounded accent-primary cursor-pointer shrink-0"
                               />
                               <div className="min-w-0 flex-1">
@@ -511,15 +559,16 @@ export default function CameraPage() {
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0">
                               {device.width > 0 && device.height > 0 && (
                                 <span className="text-[9px] text-content-muted font-mono">
                                   {device.width}×{device.height}
                                 </span>
                               )}
-                              {device.in_use && (
-                                <span className="text-[9px] font-bold text-amber-700 bg-amber-100 px-1 rounded">
-                                  AI
+                              {checked && (
+                                <span className="flex items-center gap-1 text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
+                                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                                  Bật
                                 </span>
                               )}
                             </div>
@@ -558,13 +607,14 @@ export default function CameraPage() {
               <span>Cấu hình</span>
             </button>
 
-            {/* BUTTON: Bắt đầu / Dừng nhận diện nhanh */}
+            {/* BUTTON: Dừng tất cả / Bật lại */}
             {isRunning ? (
               <button
                 type="button"
                 onClick={handleStop}
                 disabled={busy}
                 className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold shadow-sm transition-all hover:scale-[1.02] disabled:opacity-50"
+                title="Dừng tất cả camera đang chạy"
               >
                 {busy ? (
                   <RefreshCw className="w-3.5 h-3.5 animate-spin" />
@@ -585,9 +635,7 @@ export default function CameraPage() {
                 ) : (
                   <Play className="w-3.5 h-3.5 fill-current" />
                 )}
-                <span>
-                  Bật {selectedCameras.length > 0 ? `(${selectedCameras.length})` : ""}
-                </span>
+                <span>Bật Camera</span>
               </button>
             )}
           </div>
@@ -613,20 +661,17 @@ export default function CameraPage() {
 
       {/* 2. GIAO DIỆN CHÍNH: 2 Cột (Màn hình Camera + Màn hình Biển số xe vừa mới quét được) */}
       <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 gap-4 pt-3 pb-2 overflow-hidden">
-        {/* CỘT TRÁI (8/12 hoặc 9/12): MÀN HÌNH CAMERA VỚI CHÚ THÍCH THÔNG SỐ TRỰC TIẾP TRÊN MÀN HÌNH */}
+        {/* CỘT TRÁI: MÀN HÌNH CAMERA ĐỘC LẬP TỪNG Ô */}
         <div className="xl:col-span-8 2xl:col-span-9 h-full flex flex-col min-h-0 rounded-2xl border border-border bg-slate-950 overflow-hidden relative shadow-lg">
           {isRunning && runningSessions.length > 0 ? (
-            /* ============================================================== */
-            /* TRƯỜNG HỢP 1: CÁC CAMERA ĐANG BẬT NHẬN DIỆN AI                   */
-            /* ============================================================== */
             runningSessions.length === 1 ? (
-              /* Đơn Camera Chạy AI: Hiển thị 1 màn hình lớn */
+              /* Đơn Camera: Hiển thị 1 màn hình lớn */
               <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden group">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img
                   key={streamKey}
-                  src={`${cameraStreamUrl(runningSessions[0].source_raw || runningSessions[0].source)}?t=${streamKey}`}
-                  alt="Luồng camera AI"
+                  src={`${cameraStreamUrl(runningSessions[0].id)}?t=${streamKey}`}
+                  alt={runningSessions[0].label}
                   className="w-full h-full object-contain select-none"
                   onError={() =>
                     setStreamError((prev) => ({
@@ -722,14 +767,11 @@ export default function CameraPage() {
                 </div>
               </div>
             ) : (
-              /* Đa Camera Chạy AI Đồng Thời: Hiển Thị Dạng Lưới Grid */
+              /* Đa Camera: Mỗi ô hiển thị 1 Camera Riêng Biệt với stream session_id chính xác */
               <div
-                className="grid w-full h-full gap-2 p-2 bg-slate-950 auto-rows-fr overflow-hidden"
+                className="grid w-full h-full gap-2.5 p-2 bg-slate-950 auto-rows-fr overflow-hidden"
                 style={{
-                  gridTemplateColumns:
-                    runningSessions.length <= 2
-                      ? "repeat(2, minmax(0, 1fr))"
-                      : "repeat(2, minmax(0, 1fr))",
+                  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
                   gridTemplateRows:
                     runningSessions.length <= 2
                       ? "minmax(0, 1fr)"
@@ -743,7 +785,7 @@ export default function CameraPage() {
                   >
                     {/* eslint-disable-next-line @next/next/no-img-element */}
                     <img
-                      src={`${cameraStreamUrl(camSession.source_raw || camSession.source)}?t=${streamKey}`}
+                      src={`${cameraStreamUrl(camSession.id)}?t=${streamKey}`}
                       alt={camSession.label}
                       className="h-full w-full object-contain select-none"
                       onError={() =>
@@ -752,7 +794,32 @@ export default function CameraPage() {
                           [camSession.id]: true,
                         }))
                       }
+                      onLoad={() =>
+                        setStreamError((prev) => ({
+                          ...prev,
+                          [camSession.id]: false,
+                        }))
+                      }
                     />
+
+                    {streamError[camSession.id] && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/90 text-slate-400 p-4 text-center z-10 select-none">
+                        <AlertTriangle className="w-7 h-7 text-amber-500 mb-1.5" />
+                        <p className="text-xs font-bold text-slate-200">
+                          Chưa nhận được tín hiệu từ {camSession.label}
+                        </p>
+                        <p className="text-[10px] text-slate-400 mt-1 max-w-xs font-mono">
+                          {camSession.error || "Thiết bị đang khởi tạo hoặc đường dẫn stream bị bận."}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setStreamKey((k) => k + 1)}
+                          className="mt-2.5 px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[10px] font-semibold border border-slate-700 transition"
+                        >
+                          Thử kết nối lại
+                        </button>
+                      </div>
+                    )}
 
                     {/* Badge Góc Trên Trái: REC & Tên Camera */}
                     <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-lg bg-black/75 px-2.5 py-1 text-[11px] font-bold text-white border border-slate-700/80 backdrop-blur-md">
@@ -765,9 +832,19 @@ export default function CameraPage() {
                       </span>
                     </div>
 
-                    {/* Badge Góc Trên Phải: Nguồn */}
-                    <div className="pointer-events-none absolute right-2 top-2 rounded-lg bg-black/70 px-2 py-0.5 text-[10px] font-mono text-slate-300 border border-slate-800 backdrop-blur-md">
-                      #{camSession.source}
+                    {/* Badge Góc Trên Phải: Nguồn & Nút Tắt */}
+                    <div className="absolute right-2 top-2 flex items-center gap-1.5">
+                      <span className="pointer-events-none rounded-lg bg-black/70 px-2 py-0.5 text-[10px] font-mono text-slate-300 border border-slate-800 backdrop-blur-md">
+                        #{camSession.source}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void toggleCamera(camSession.source_raw || String(camSession.source))}
+                        className="p-1 rounded-lg bg-black/70 text-slate-400 hover:text-red-400 hover:bg-slate-800 transition"
+                        title="Tắt camera này"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
                     </div>
 
                     {/* Thanh HUD Nhỏ Ở Cạnh Dưới Mỗi Camera */}
@@ -782,63 +859,17 @@ export default function CameraPage() {
                 ))}
               </div>
             )
-          ) : selectedCameras.length > 0 ? (
-            /* ============================================================== */
-            /* TRƯỜNG HỢP 2: ĐÃ TÍCH CHỌN CAMERA NHƯNG CHƯA BẤM BẮT ĐẦU       */
-            /* ============================================================== */
-            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-950 text-slate-400 select-none">
-              <div className="p-4 rounded-3xl bg-slate-900/80 border border-slate-800 text-slate-400 mb-3">
-                <Camera className="w-12 h-12 stroke-[1.5]" />
-              </div>
-              <h3 className="font-heading font-bold text-base text-slate-200">
-                Đã chọn {selectedCameras.length} Camera sẵn sàng
-              </h3>
-              <p className="text-xs text-slate-400 max-w-md mt-1 mb-5 leading-relaxed">
-                Các camera đang được chọn:{" "}
-                <b className="text-primary font-mono">{selectedCameras.join(", ")}</b>.<br />
-                Bấm nút <b>Bật nhận diện</b> bên dưới để đồng thời mở luồng video và quét biển số AI.
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-3">
-                <button
-                  type="button"
-                  onClick={() => handleStart()}
-                  disabled={busy}
-                  className="flex items-center gap-2 px-5 py-2.5 bg-primary hover:bg-primary-hover text-white text-xs font-bold rounded-xl shadow-md transition-all hover:scale-[1.02]"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Bật {selectedCameras.length} Camera & Nhận diện</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsSettingsOpen(true)}
-                  className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 text-xs font-semibold rounded-xl transition-all"
-                >
-                  <Settings className="w-4 h-4" />
-                  <span>Cấu hình tham số</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsAddHttpModalOpen(true)}
-                  className="flex items-center gap-2 px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-800 text-xs font-semibold rounded-xl transition-all"
-                >
-                  <Plus className="w-4 h-4 text-primary" />
-                  <span>Thêm Camera HTTP</span>
-                </button>
-              </div>
-            </div>
           ) : (
-            /* ============================================================== */
-            /* TRƯỜNG HỢP 3: CHƯA CÓ CAMERA NÀO ĐƯỢC CHỌN                     */
-            /* ============================================================== */
+            /* Khi chưa bật camera nào */
             <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-950 text-slate-400 select-none">
               <div className="p-4 rounded-3xl bg-slate-900/80 border border-slate-800 text-slate-500 mb-3">
                 <CameraOff className="w-12 h-12 stroke-[1.5]" />
               </div>
               <h3 className="font-heading font-bold text-base text-slate-200">
-                Chưa có luồng camera nào được chọn
+                Chưa có luồng camera nào được bật
               </h3>
               <p className="text-xs text-slate-400 max-w-sm mt-1 mb-5 leading-relaxed">
-                Mở menu <b>Chọn Camera</b> trên thanh tiêu đề để tick chọn webcam hoặc thêm camera bằng đường dẫn HTTP.
+                Mở menu <b>Chọn Camera</b> để tick chọn webcam hoặc thêm camera bằng đường dẫn HTTP. Camera sẽ <b>bật ngay tức thì</b> khi bạn tick chọn!
               </p>
               <div className="flex flex-wrap items-center justify-center gap-3">
                 <button
@@ -965,6 +996,7 @@ export default function CameraPage() {
           setIsAddHttpModalOpen(true);
         }}
         onDeleteConfiguredCamera={handleDeleteConfiguredCamera}
+        onConfigChange={handleConfigChange}
         minVotes={minVotes}
         setMinVotes={setMinVotes}
         duration={duration}
@@ -977,6 +1009,12 @@ export default function CameraPage() {
         setSaveDb={setSaveDb}
         saveVideo={saveVideo}
         setSaveVideo={setSaveVideo}
+        streamMaxFps={streamMaxFps}
+        setStreamMaxFps={setStreamMaxFps}
+        jpegQuality={jpegQuality}
+        setJpegQuality={setJpegQuality}
+        confidenceThreshold={confidenceThreshold}
+        setConfidenceThreshold={setConfidenceThreshold}
         isRunning={isRunning}
         busy={busy}
         onStart={handleStart}
@@ -988,6 +1026,7 @@ export default function CameraPage() {
         open={isAddHttpModalOpen}
         onClose={() => setIsAddHttpModalOpen(false)}
         onCameraAdded={handleCameraAdded}
+        lanIp={lanIp}
       />
     </div>
   );

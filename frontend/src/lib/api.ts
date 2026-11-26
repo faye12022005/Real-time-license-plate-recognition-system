@@ -434,6 +434,44 @@ export const alprApi = {
     return res.data;
   },
 
+  // 20b. Tải file Excel mẫu đăng ký xe cư dân
+  downloadResidentTemplate: async (): Promise<void> => {
+    const res = await apiClient.get("/parking/residents/template", { responseType: "blob" });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "resident_vehicles_template.xlsx";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
+  // 20c. Xuất danh sách xe cư dân ra Excel
+  exportResidents: async (): Promise<void> => {
+    const res = await apiClient.get("/parking/residents/export", { responseType: "blob" });
+    const url = window.URL.createObjectURL(new Blob([res.data]));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "resident_vehicles.xlsx";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.URL.revokeObjectURL(url);
+  },
+
+  // 20d. Nhập danh sách xe cư dân từ file Excel
+  importResidents: async (file: File): Promise<{ status: string; imported: number; skipped: number; errors: string[] }> => {
+    const form = new FormData();
+    form.append("file", file);
+    const res = await apiClient.post<{ status: string; imported: number; skipped: number; errors: string[] }>(
+      "/parking/residents/import",
+      form,
+      { headers: { "Content-Type": "multipart/form-data" } }
+    );
+    return res.data;
+  },
+
   // 21. Lấy trạng thái mô hình AI và tiến trình huấn luyện
   getTrainingStatus: async (): Promise<TrainingStatusResponse> => {
     const res = await apiClient.get<TrainingStatusResponse>("/training/status");

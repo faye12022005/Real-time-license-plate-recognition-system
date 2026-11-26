@@ -48,6 +48,8 @@ class StartCameraRequest(BaseModel):
     save_db: bool = True
     save_video: bool = False
     stream_max_fps: float = Field(default=12.0, ge=1, le=30)
+    jpeg_quality: int = Field(default=80, ge=30, le=95)
+    confidence_threshold: float = Field(default=0.5, ge=0.1, le=1.0)
     ocr_mode: Literal["hybrid", "easyocr", "char"] = "char"
     stride: int = Field(default=1, ge=1, le=5)
 
@@ -62,6 +64,8 @@ class SyncCamerasRequest(BaseModel):
     save_db: bool = False
     save_video: bool = False
     stream_max_fps: float = Field(default=12.0, ge=1, le=30)
+    jpeg_quality: int = Field(default=80, ge=30, le=95)
+    confidence_threshold: float = Field(default=0.5, ge=0.1, le=1.0)
     ocr_mode: Literal["hybrid", "easyocr", "char"] = "char"
     stride: int = Field(default=2, ge=1, le=5)
 
@@ -72,6 +76,8 @@ class UpdateConfigRequest(BaseModel):
     save_db: bool | None = None
     save_video: bool | None = None
     stream_max_fps: float | None = Field(default=None, ge=1, le=30)
+    jpeg_quality: int | None = Field(default=None, ge=30, le=95)
+    confidence_threshold: float | None = Field(default=None, ge=0.1, le=1.0)
     ocr_mode: Literal["hybrid", "easyocr", "char"] | None = None
     stride: int | None = Field(default=None, ge=1, le=5)
 
@@ -145,6 +151,32 @@ def discover_cameras(
                 }
             )
     devices.sort(key=lambda item: item["index"])
+
+    import socket
+    def _detect_lan_ip() -> str:
+        try:
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            s.connect(("8.8.8.8", 80))
+            ip = s.getsockname()[0]
+            s.close()
+            return ip
+        except Exception:
+            return "127.0.0.1"
+
+    payload["lan_ip"] = _detect_lan_ip()
+
+    os_names = payload.get("os_names") or []
+    for device in devices:
+        idx = device["index"]
+        if idx == 0:
+            name_hint = os_names[0] if len(os_names) > 0 else "Webcam Laptop"
+            device["name"] = f"Camera #{idx} ({name_hint})"
+        elif idx == 1:
+            name_hint = os_names[1] if len(os_names) > 1 else "Liên kết Windows / Phone Link"
+            device["name"] = f"Camera #{idx} ({name_hint})"
+        else:
+            name_hint = os_names[idx] if idx < len(os_names) else ""
+            device["name"] = f"Camera #{idx} {f'({name_hint})' if name_hint else ''}".strip()
 
     primary = manager.current
     primary_ai_index = primary.source if (primary and isinstance(primary.source, int)) else None
@@ -268,6 +300,8 @@ def start_camera(request: StartCameraRequest) -> dict:
             save_db=request.save_db,
             save_video=request.save_video,
             stream_max_fps=request.stream_max_fps,
+            jpeg_quality=request.jpeg_quality,
+            confidence_threshold=request.confidence_threshold,
             ocr_mode=request.ocr_mode,
             stride=request.stride,
         )
@@ -310,6 +344,8 @@ def sync_cameras(request: SyncCamerasRequest) -> dict:
         save_db=request.save_db,
         save_video=request.save_video,
         stream_max_fps=request.stream_max_fps,
+        jpeg_quality=request.jpeg_quality,
+        confidence_threshold=request.confidence_threshold,
         ocr_mode=request.ocr_mode,
         stride=request.stride,
     )
@@ -327,7 +363,7 @@ def sync_cameras(request: SyncCamerasRequest) -> dict:
 
 @router.post("/update-config", summary="Áp dụng cấu hình camera tức thì khi thay đổi")
 def update_camera_config(request: UpdateConfigRequest) -> dict:
-    data = {k: v for k, v in request.dict().items() if v is not None}
+    data = {k: v for k, v in request.model_dump().items() if v is not None}
     res = manager.update_config(**data)
     return res
 
@@ -359,14 +395,22 @@ def camera_snapshot(
     session = None
     if session_id:
         session = manager.get(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"Camera session '{session_id}' not found")
     elif source is not None:
         session = manager.get(source)
-    if session is None:
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"Camera source '{source}' not found")
+    else:
         session = manager.current
 
     if session is None or not session.latest_jpeg:
         raise HTTPException(status_code=404, detail="No camera frame available")
-    return Response(content=session.latest_jpeg, media_type="image/jpeg")
+    return Response(
+        content=session.latest_jpeg,
+        media_type="image/jpeg",
+        headers={"X-Session-Id": session.id, "X-Session-Source": str(session.source)},
+    )
 
 
 @router.get("/stream", summary="Luồng MJPEG nhận diện AI trực tiếp")
@@ -377,9 +421,13 @@ def camera_stream(
     session = None
     if session_id:
         session = manager.get(session_id)
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"Camera session '{session_id}' not found")
     elif source is not None:
         session = manager.get(source)
-    if session is None:
+        if session is None:
+            raise HTTPException(status_code=404, detail=f"Camera source '{source}' not found")
+    else:
         session = manager.current
 
     if session is None:
@@ -387,6 +435,7 @@ def camera_stream(
     return StreamingResponse(
         session.mjpeg_frames(),
         media_type=f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY.decode()}",
+        headers={"X-Session-Id": session.id, "X-Session-Source": str(session.source)},
     )
 
 

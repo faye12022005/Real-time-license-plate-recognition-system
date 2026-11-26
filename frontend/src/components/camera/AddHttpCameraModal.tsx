@@ -22,12 +22,14 @@ interface AddHttpCameraModalProps {
   open: boolean;
   onClose: () => void;
   onCameraAdded: (camera: CameraDevice) => void;
+  lanIp?: string;
 }
 
 export function AddHttpCameraModal({
   open,
   onClose,
   onCameraAdded,
+  lanIp = "192.168.1.137",
 }: AddHttpCameraModalProps) {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
@@ -40,7 +42,7 @@ export function AddHttpCameraModal({
   if (!open) return null;
 
   const handleTestConnection = async () => {
-    const cleanUrl = url.trim();
+    let cleanUrl = url.trim();
     if (!cleanUrl) {
       setTestResult({
         ok: false,
@@ -59,6 +61,10 @@ export function AddHttpCameraModal({
 
     try {
       const res = await testCameraStream(cleanUrl, 6);
+      if (res.normalized_url && res.normalized_url !== cleanUrl) {
+        setUrl(res.normalized_url);
+        cleanUrl = res.normalized_url;
+      }
       setTestResult(res);
       if (res.connected && !name.trim()) {
         // Auto suggest name
@@ -223,16 +229,24 @@ export function AddHttpCameraModal({
 
             {/* Gợi ý định dạng URL */}
             <div className="mt-2.5 p-2.5 rounded-xl bg-surface-muted/60 border border-border text-[11px] space-y-1.5">
-              <div className="flex items-center gap-1 text-content-secondary font-semibold">
-                <Smartphone className="w-3.5 h-3.5 text-primary" />
-                <span>Cách dùng điện thoại làm Camera:</span>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1 text-content-secondary font-semibold">
+                  <Smartphone className="w-3.5 h-3.5 text-primary" />
+                  <span>Cách kết nối Camera từ Điện thoại:</span>
+                </div>
+                {lanIp && (
+                  <span className="text-[10px] font-mono text-content-muted bg-surface px-1.5 py-0.5 rounded border border-border">
+                    IP Laptop: <strong className="text-primary">{lanIp}</strong>
+                  </span>
+                )}
               </div>
               <p className="text-[10px] text-content-muted leading-relaxed">
-                1. Cài app <b>IP Webcam</b> (Android) hoặc <b>DroidCam</b>. Bấm <i>Start server</i>.<br />
-                2. Nhập URL dạng: <code className="text-primary font-mono font-bold">http://&lt;IP_điện_thoại&gt;:8080/video</code> (điện thoại và máy tính cần cùng mạng Wi-Fi).
+                1. Điện thoại & Laptop kết nối cùng mạng Wi-Fi.<br />
+                2. Cài app <b>IP Webcam</b> (Android) hoặc <b>DroidCam</b>. Bấm <i>Start server</i>.<br />
+                3. Nhập IP điện thoại (ví dụ: <code className="text-primary font-mono font-bold">192.168.1.15:8080</code> - hệ thống sẽ tự thêm đuôi <code>/video</code>).
               </p>
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                <span className="text-[10px] text-content-muted">Điền mẫu:</span>
+                <span className="text-[10px] text-content-muted">Điền mẫu nhanh:</span>
                 <button
                   type="button"
                   onClick={() => {
@@ -242,7 +256,7 @@ export function AddHttpCameraModal({
                   }}
                   className="px-2 py-0.5 rounded bg-surface hover:bg-slate-200 border border-border text-[10px] font-mono text-content-primary transition"
                 >
-                  :8080/video
+                  :8080/video (IP Webcam)
                 </button>
                 <button
                   type="button"
@@ -253,7 +267,7 @@ export function AddHttpCameraModal({
                   }}
                   className="px-2 py-0.5 rounded bg-surface hover:bg-slate-200 border border-border text-[10px] font-mono text-content-primary transition"
                 >
-                  :4747/video
+                  :4747/video (DroidCam)
                 </button>
               </div>
             </div>

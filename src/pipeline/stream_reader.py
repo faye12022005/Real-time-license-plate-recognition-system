@@ -59,23 +59,28 @@ class StreamReader:
         )
 
     def _configure_rtsp(self) -> None:
-        """Prefer TCP for RTSP to reduce packet loss on unstable networks."""
-        if isinstance(self.source, str) and self.source.lower().startswith("rtsp://"):
-            os.environ.setdefault(
-                "OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp"
-            )
+        """Configure low-latency capture options for network streams (RTSP, HTTP)."""
+        if isinstance(self.source, str) and (self.source.lower().startswith("rtsp://") or self.source.lower().startswith("rtsps://")):
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+        else:
+            os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
 
     def _open_capture(self) -> cv2.VideoCapture:
+        from src.utils.camera_store import normalize_stream_url
+
         source = self.source
         if isinstance(source, str) and str(source).strip().isdigit():
             source = int(str(source).strip())
-        elif not isinstance(source, int):
-            source = str(source)
+        elif isinstance(source, str):
+            source = normalize_stream_url(source)
 
-        capture = cv2.VideoCapture(source)
-        if not capture.isOpened() and sys.platform == "win32" and isinstance(source, int):
-            capture.release()
+        if sys.platform == "win32" and isinstance(source, int):
             capture = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+            if not capture.isOpened():
+                capture.release()
+                capture = cv2.VideoCapture(source)
+        else:
+            capture = cv2.VideoCapture(source)
 
         if not capture.isOpened():
             capture.release()
