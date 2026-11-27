@@ -2,6 +2,22 @@
 
 import os
 from pathlib import Path
+from typing import Optional
+
+
+def _env_flag(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _optional_env_flag(name: str) -> Optional[bool]:
+    raw = os.getenv(name)
+    if raw is None:
+        return None
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
@@ -22,9 +38,15 @@ LEGACY_SQLITE_PATH = DATA_DIR / "alpr.db"
 DB_PATH = LEGACY_SQLITE_PATH
 SAMPLES_DIR = SAMPLE_VIDEOS_DIR
 
-VEHICLE_MODEL_PATH = MODELS_DIR / "vehicle_detector.pt"
-PLATE_MODEL_PATH = MODELS_DIR / "plate_detector.pt"
-CHAR_MODEL_PATH = MODELS_DIR / "plate_char_detector.pt"
+VEHICLE_MODEL_PATH = Path(
+    os.getenv("ALPR_VEHICLE_MODEL", str(MODELS_DIR / "vehicle_detector.pt"))
+)
+PLATE_MODEL_PATH = Path(
+    os.getenv("ALPR_PLATE_MODEL", str(MODELS_DIR / "plate_detector.pt"))
+)
+CHAR_MODEL_PATH = Path(
+    os.getenv("ALPR_CHAR_MODEL", str(MODELS_DIR / "plate_char_detector.pt"))
+)
 
 VEHICLE_CLASSES = (
     "bicycle",
@@ -50,15 +72,23 @@ PLATE_CONFIDENCE = 0.25
 VEHICLE_CONFIDENCE = 0.30
 CHAR_CONFIDENCE = 0.20
 IOU_THRESHOLD = 0.50
-IMAGE_SIZE = 640
+IMAGE_SIZE = int(os.getenv("ALPR_IMGSZ", "512"))
+OCR_IMAGE_SIZE = int(os.getenv("ALPR_OCR_IMGSZ", str(IMAGE_SIZE)))
 
 # Compatibility aliases
 DETECTOR_CONF_THRESHOLD = PLATE_CONFIDENCE
 DETECTOR_IOU_THRESHOLD = IOU_THRESHOLD
-DETECTOR_DEVICE = "cpu"
+# "auto" resolves to CUDA, then Apple MPS, then CPU inside the detector.
+DETECTOR_DEVICE = os.getenv("ALPR_DEVICE", "auto")
+DETECTOR_HALF = _optional_env_flag("ALPR_HALF")
+ENABLE_VEHICLE_DETECTOR = _env_flag("ALPR_ENABLE_VEHICLE_DETECTOR", True)
+OCR_USE_GPU = _optional_env_flag("ALPR_OCR_GPU")
 PLATE_CROP_PADDING = 10
 
 OCR_MIN_CONFIDENCE = 0.25
+OCR_CHAR_SHORTCUT_CONFIDENCE = 0.60
+OCR_EASY_MAX_VARIANTS = 2
+OCR_EASY_EARLY_EXIT_CONFIDENCE = 0.70
 OCR_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 FRAME_STRIDE = 1
@@ -70,6 +100,9 @@ TRACK_MAX_AGE = 30
 MIN_PLATE_VOTES = 2
 HIGH_CONFIDENCE_ACCEPT = 0.75
 REALTIME_PLATE_COOLDOWN_SECONDS = 300
+VIDEO_DEDUP_WINDOW_SECONDS = 30.0
+VIDEO_DEDUP_MAX_EDIT_DISTANCE = 1
+DB_DEDUP_WINDOW_SECONDS = float(os.getenv("ALPR_DB_DEDUP_WINDOW_SECONDS", "600"))
 
 STREAM_QUEUE_SIZE = 32
 STREAM_RECONNECT_ATTEMPTS = 10

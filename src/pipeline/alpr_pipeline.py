@@ -113,6 +113,42 @@ def _has_only_letter_insertions(shorter: str, longer: str) -> bool:
     return bool(extra) and all(character.isalpha() for character in extra)
 
 
+def _edit_distance(first: str, second: str) -> int:
+    """Levenshtein distance between two short plate strings."""
+    if first == second:
+        return 0
+    if not first:
+        return len(second)
+    if not second:
+        return len(first)
+    previous = list(range(len(second) + 1))
+    for i, first_char in enumerate(first, start=1):
+        current = [i]
+        for j, second_char in enumerate(second, start=1):
+            current.append(
+                min(
+                    previous[j] + 1,
+                    current[j - 1] + 1,
+                    previous[j - 1] + (0 if first_char == second_char else 1),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _plates_similar(first: str, second: str, max_distance: int) -> bool:
+    """True when two OCR candidates likely describe the same physical plate."""
+    if first == second:
+        return True
+    if not first or not second:
+        return False
+    if abs(len(first) - len(second)) > max(1, max_distance):
+        return False
+    if _edit_distance(first, second) <= max_distance:
+        return True
+    return _trailing_digits(first) == _trailing_digits(second)
+
+
 class ALPRPipeline:
     """End-to-end license plate recognition pipeline."""
 
@@ -132,6 +168,8 @@ class ALPRPipeline:
         ocr_interval: int = settings.OCR_FRAME_INTERVAL,
         min_votes: int = settings.MIN_PLATE_VOTES,
         high_confidence_accept: float = settings.HIGH_CONFIDENCE_ACCEPT,
+        video_dedup_window_seconds: float = settings.VIDEO_DEDUP_WINDOW_SECONDS,
+        video_dedup_max_edit_distance: int = settings.VIDEO_DEDUP_MAX_EDIT_DISTANCE,
         track_iou: float = settings.TRACK_IOU_THRESHOLD,
         track_max_age: int = settings.TRACK_MAX_AGE,
         save_crops: bool = settings.SAVE_CROPS,
@@ -172,6 +210,12 @@ class ALPRPipeline:
         self.ocr_interval = max(1, int(ocr_interval))
         self.min_votes = max(1, int(min_votes))
         self.high_confidence_accept = float(high_confidence_accept)
+        self.video_dedup_window_ms = max(
+            0, int(float(video_dedup_window_seconds) * 1000)
+        )
+        self.video_dedup_max_edit_distance = max(
+            0, int(video_dedup_max_edit_distance)
+        )
         self.save_crops = bool(save_crops)
 
     def process_video(
@@ -829,16 +873,37 @@ class ALPRPipeline:
                 }
             )
 
+        dedup_window_ms = int(
+            getattr(
+                self,
+                "video_dedup_window_ms",
+                int(settings.VIDEO_DEDUP_WINDOW_SECONDS * 1000),
+            )
+        )
+        dedup_max_distance = int(
+            getattr(
+                self,
+                "video_dedup_max_edit_distance",
+                settings.VIDEO_DEDUP_MAX_EDIT_DISTANCE,
+            )
+        )
+
         clusters: list[dict] = []
         for candidate in sorted(candidates, key=lambda item: item["first_pts_ms"]):
             for cluster in clusters:
-                if cluster["tail"] != candidate["tail"]:
+                if not any(
+                    _plates_similar(
+                        candidate["plate_number"], plate, dedup_max_distance
+                    )
+                    for plate in cluster["plates"]
+                ):
                     continue
-                if candidate["first_pts_ms"] - cluster["last_pts_ms"] > 3000:
+                if candidate["first_pts_ms"] - cluster["last_pts_ms"] > dedup_window_ms:
                     continue
-                if cluster["first_pts_ms"] - candidate["last_pts_ms"] > 3000:
+                if cluster["first_pts_ms"] - candidate["last_pts_ms"] > dedup_window_ms:
                     continue
                 cluster["members"].append(candidate)
+                cluster["plates"].append(candidate["plate_number"])
                 cluster["first_pts_ms"] = min(
                     cluster["first_pts_ms"], candidate["first_pts_ms"]
                 )
@@ -849,7 +914,7 @@ class ALPRPipeline:
             else:
                 clusters.append(
                     {
-                        "tail": candidate["tail"],
+                        "plates": [candidate["plate_number"]],
                         "members": [candidate],
                         "first_pts_ms": candidate["first_pts_ms"],
                         "last_pts_ms": candidate["last_pts_ms"],

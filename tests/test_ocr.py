@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import numpy as np
+
 from src.core.ocr import (
     PlateOCR,
     filter_small_text_segments,
@@ -134,3 +136,57 @@ def test_fusion_prefers_confident_character_detector() -> None:
     fused = PlateOCR._fuse(easy, char)
     assert fused.text == "51F88234"
     assert fused.confidence >= 0.9
+
+
+class _FakeCharReader:
+    def __init__(self, result: OCRResult) -> None:
+        self.result = result
+        self.calls = 0
+
+    def read(self, image: np.ndarray) -> OCRResult:
+        self.calls += 1
+        return self.result
+
+
+class _FakeEasyReader:
+    def __init__(self, text: str, confidence: float = 0.9) -> None:
+        self.text = text
+        self.confidence = confidence
+        self.calls = 0
+
+    def read(self, image: np.ndarray) -> OCRResult:
+        self.calls += 1
+        return OCRResult(text=self.text, confidence=self.confidence, source="easyocr")
+
+
+def _make_hybrid_ocr(char_result: OCRResult, easy_text: str) -> PlateOCR:
+    ocr = PlateOCR.__new__(PlateOCR)
+    ocr.mode = "hybrid"
+    ocr.char_ocr = _FakeCharReader(char_result)
+    ocr.easy_ocr = _FakeEasyReader(easy_text)
+    ocr.char_shortcut_confidence = 0.60
+    ocr.easy_max_variants = 2
+    ocr.easy_early_exit_confidence = 0.70
+    return ocr
+
+
+def test_hybrid_skips_easyocr_when_char_result_is_confident() -> None:
+    crop = np.full((40, 120, 3), 255, dtype=np.uint8)
+    ocr = _make_hybrid_ocr(
+        OCRResult(text="51F88234", confidence=0.9, source="char_az", letters="F"),
+        easy_text="51F88235",
+    )
+
+    assert ocr.read(crop).text == "51F88234"
+    assert ocr.easy_ocr.calls == 0
+
+
+def test_hybrid_easyocr_stops_after_first_confident_variant() -> None:
+    crop = np.full((40, 120, 3), 255, dtype=np.uint8)
+    ocr = _make_hybrid_ocr(
+        OCRResult(text="51F88234", confidence=0.30, source="char_az", letters="F"),
+        easy_text="51F88234",
+    )
+
+    assert ocr.read(crop).text == "51F88234"
+    assert ocr.easy_ocr.calls == 1
