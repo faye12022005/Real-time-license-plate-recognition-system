@@ -1,17 +1,29 @@
 """FastAPI router for Apartment Parking Lot Management & Camera Integration."""
 
 import datetime
+import io
 from pathlib import Path
 from typing import List, Optional
 import cv2  # type: ignore
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi.responses import StreamingResponse
 import numpy as np  # type: ignore
+try:
+    import openpyxl
+    from openpyxl.styles import Font, PatternFill, Alignment
+    from openpyxl.utils import get_column_letter
+except ImportError:  # pragma: no cover
+    openpyxl = None
 from pydantic import BaseModel, Field
 
+from api.camera_recordings import get_camera_recording
+from api.parking_lane import parking_source_key
 from config.settings import PARKING_DIR
 from src.database.repository import (
+    confirm_camera_exit,
     delete_camera,
     delete_resident_vehicle,
+    dismiss_camera_exit,
     get_camera,
     get_parking_dashboard_stats,
     get_parking_session,
@@ -23,6 +35,7 @@ from src.database.repository import (
 )
 from src.pipeline.camera_connector import CameraConnector
 from src.utils.plate_validator import format_vietnamese_plate, normalize_plate
+from src.utils.source import is_camera_source
 
 router = APIRouter(prefix="/parking")
 
@@ -43,6 +56,7 @@ class CameraCreateUpdate(BaseModel):
     resolution: str = Field("1920x1080", description="Độ phân giải", examples=["1920x1080"])
     fps_limit: int = Field(25, description="Giới hạn FPS xử lý", examples=[25])
     is_active: int = Field(1, description="1: Kích hoạt, 0: Tạm dừng", examples=[1])
+    parking_enabled: Optional[bool] = None
 
 
 class ResidentVehicleCreate(BaseModel):
@@ -76,6 +90,11 @@ class CheckOutPayload(BaseModel):
     notes: Optional[str] = Field("Xe ra bình thường", description="Ghi chú xuất bãi", examples=["Xe ra bình thường"])
 
 
+class ConfirmCameraExitPayload(BaseModel):
+    record_id: str = Field(min_length=1, max_length=64)
+    payment_confirmed: bool = False
+
+
 # ==============================================================================
 # 1. CAMERAS MANAGEMENT ENDPOINTS
 # ==============================================================================
@@ -92,7 +111,20 @@ def get_all_cameras(
 @router.post("/cameras")
 def create_or_update_camera(payload: CameraCreateUpdate):
     """Thêm mới hoặc cập nhật thông tin Camera / Luồng RTSP."""
-    return upsert_camera(payload.dict())
+    camera = payload.model_dump()
+    if camera["parking_enabled"] is None and payload.id:
+        camera["parking_enabled"] = bool((get_camera(payload.id) or {}).get("parking_enabled"))
+    if camera["parking_enabled"]:
+        source = parking_source_key(payload.rtsp_url)
+        if payload.camera_type not in {"ENTRY", "EXIT"} or not is_camera_source(source):
+            raise HTTPException(status_code=422, detail="Chọn một làn vào hoặc ra và cung cấp luồng camera hợp lệ.")
+        if any(
+            existing["id"] != payload.id and parking_source_key(existing["rtsp_url"]) == source
+            for existing in list_cameras(parking_enabled=True)
+        ):
+            raise HTTPException(status_code=409, detail="Nguồn này đã được gán để ghi nhận phiên tại một làn khác.")
+        camera["rtsp_url"] = source
+    return upsert_camera(camera)
 
 
 @router.delete("/cameras/{camera_id}")
@@ -163,7 +195,7 @@ def get_residents(
 @router.post("/residents")
 def register_resident_vehicle(payload: ResidentVehicleCreate):
     """Đăng ký mới hoặc gia hạn vé xe cư dân cho căn hộ."""
-    return upsert_resident_vehicle(payload.dict())
+    return upsert_resident_vehicle(payload.model_dump())
 
 
 @router.delete("/residents/{resident_id}")
@@ -173,6 +205,167 @@ def unregister_resident_vehicle(resident_id: str):
     if not success:
         raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi xe cư dân")
     return {"status": "success", "message": "Đã xóa xe cư dân khỏi hệ thống"}
+
+
+# ==============================================================================
+# 2b. RESIDENT VEHICLES EXCEL IMPORT / EXPORT / TEMPLATE
+# ==============================================================================
+
+RESIDENT_TEMPLATE_HEADERS = [
+    "plate_number",
+    "owner_name",
+    "apartment_number",
+    "phone_number",
+    "vehicle_type",
+    "rfid_card_id",
+    "monthly_fee",
+    "expiry_date",
+    "status",
+    "notes",
+]
+
+RESIDENT_TEMPLATE_SAMPLE = {
+    "plate_number": "51F-882.34",
+    "owner_name": "Trần Minh Đức",
+    "apartment_number": "A12.05 - Tòa Sapphire",
+    "phone_number": "0908123456",
+    "vehicle_type": "car",
+    "rfid_card_id": "RFID-987654",
+    "monthly_fee": 1200000,
+    "expiry_date": "2029-12-31",
+    "status": "ACTIVE",
+    "notes": "Cư dân chính chủ",
+}
+
+
+def _build_resident_workbook(rows: list[dict]) -> "openpyxl.Workbook":
+    if openpyxl is None:
+        raise HTTPException(status_code=500, detail="Thiếu thư viện openpyxl trên server")
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Resident Vehicles"
+
+    header_fill = PatternFill("solid", fgColor="1D4ED8")
+    header_font = Font(bold=True, color="FFFFFF")
+    for col_idx, header in enumerate(RESIDENT_TEMPLATE_HEADERS, start=1):
+        cell = ws.cell(row=1, column=col_idx, value=header)
+        cell.fill = header_fill
+        cell.font = header_font
+        cell.alignment = Alignment(horizontal="center", vertical="center")
+
+    for r_idx, row in enumerate(rows, start=2):
+        for col_idx, header in enumerate(RESIDENT_TEMPLATE_HEADERS, start=1):
+            ws.cell(row=r_idx, column=col_idx, value=row.get(header))
+
+    for col_idx, header in enumerate(RESIDENT_TEMPLATE_HEADERS, start=1):
+        ws.column_dimensions[get_column_letter(col_idx)].width = max(14, len(header) + 4)
+
+    ws.freeze_panes = "A2"
+    return wb
+
+
+@router.get("/residents/template")
+def download_resident_template():
+    """Tải file Excel mẫu để nhập danh sách xe cư dân."""
+    wb = _build_resident_workbook([RESIDENT_TEMPLATE_SAMPLE])
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="resident_vehicles_template.xlsx"'},
+    )
+
+
+@router.get("/residents/export")
+def export_residents():
+    """Xuất toàn bộ danh sách xe cư dân ra file Excel."""
+    rows = list_residents()
+    data = []
+    for r in rows:
+        data.append({h: r.get(h) for h in RESIDENT_TEMPLATE_HEADERS})
+    wb = _build_resident_workbook(data)
+    buf = io.BytesIO()
+    wb.save(buf)
+    buf.seek(0)
+    return StreamingResponse(
+        buf,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="resident_vehicles.xlsx"'},
+    )
+
+
+@router.post("/residents/import")
+async def import_residents(file: UploadFile = File(...)):
+    """Nhập danh sách xe cư dân từ file Excel (.xlsx)."""
+    if openpyxl is None:
+        raise HTTPException(status_code=500, detail="Thiếu thư viện openpyxl trên server")
+    if not file.filename or not file.filename.lower().endswith(".xlsx"):
+        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ file .xlsx")
+
+    content = await file.read()
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=f"Không đọc được file Excel: {exc}")
+
+    ws = wb.active
+    if ws is None or ws.max_row < 2:
+        raise HTTPException(status_code=400, detail="File Excel trống hoặc thiếu dữ liệu")
+
+    header = [str(c.value).strip() if c.value is not None else "" for c in ws[1]]
+    col_index = {name: idx for idx, name in enumerate(header)}
+
+    required = ["plate_number", "owner_name", "apartment_number"]
+    for req_col in required:
+        if req_col not in col_index:
+            raise HTTPException(status_code=400, detail=f"Thiếu cột bắt buộc: {req_col}")
+
+    imported = 0
+    skipped = 0
+    errors: list[str] = []
+    for row_num in range(2, ws.max_row + 1):
+        def cell(name: str):
+            idx = col_index.get(name)
+            if idx is None:
+                return None
+            return ws.cell(row=row_num, column=idx + 1).value
+
+        plate = cell("plate_number")
+        owner = cell("owner_name")
+        apartment = cell("apartment_number")
+        if plate is None and owner is None and apartment is None:
+            continue  # empty row
+        if not plate or not owner or not apartment:
+            skipped += 1
+            errors.append(f"Dòng {row_num}: thiếu plate_number/owner_name/apartment_number")
+            continue
+        try:
+            data = {
+                "plate_number": str(plate).strip(),
+                "owner_name": str(owner).strip(),
+                "apartment_number": str(apartment).strip(),
+                "phone_number": (str(cell("phone_number")).strip() if cell("phone_number") is not None else ""),
+                "vehicle_type": (str(cell("vehicle_type")).strip() if cell("vehicle_type") is not None else "car"),
+                "rfid_card_id": (str(cell("rfid_card_id")).strip() if cell("rfid_card_id") is not None else None),
+                "monthly_fee": int(cell("monthly_fee")) if cell("monthly_fee") is not None else 1200000,
+                "expiry_date": (str(cell("expiry_date")).strip() if cell("expiry_date") is not None else "2029-12-31"),
+                "status": (str(cell("status")).strip().upper() if cell("status") is not None else "ACTIVE"),
+                "notes": (str(cell("notes")).strip() if cell("notes") is not None else ""),
+            }
+            upsert_resident_vehicle(data)
+            imported += 1
+        except Exception as exc:  # noqa: BLE001
+            skipped += 1
+            errors.append(f"Dòng {row_num}: {exc}")
+
+    return {
+        "status": "success",
+        "imported": imported,
+        "skipped": skipped,
+        "errors": errors[:20],
+    }
 
 
 # ==============================================================================
@@ -209,7 +402,33 @@ def get_parking_session_detail(session_id: str):
     session = get_parking_session(session_id)
     if not session:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe")
+    for direction in ("entry", "exit"):
+        recording_id = session.get(f"{direction}_recording_id")
+        recording = get_camera_recording(recording_id, include_records=False) if recording_id else None
+        session[f"{direction}_video_url"] = recording["processed_video_url"] if recording else None
     return session
+
+
+@router.post("/sessions/{session_id}/confirm-exit")
+def confirm_exit_from_camera(session_id: str, payload: ConfirmCameraExitPayload):
+    try:
+        confirm_camera_exit(session_id, payload.record_id, payload.payment_confirmed)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return get_parking_session_detail(session_id)
+
+
+@router.post("/sessions/{session_id}/dismiss-exit")
+def dismiss_exit_from_camera(session_id: str, payload: ConfirmCameraExitPayload):
+    try:
+        dismiss_camera_exit(session_id, payload.record_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return get_parking_session_detail(session_id)
 
 
 @router.post("/check-in")

@@ -25,9 +25,9 @@ from src.core.detector import (
     select_vehicle_for_plate,
 )
 from src.core.ocr import PlateOCR
-from src.core.tracker import IoUTracker
+from src.core.tracker import IoUTracker, Track
 from src.database.repository import PlateRepository
-from src.models import OCRResult, PlateRecord, ProcessingResult, VideoJob
+from src.models import Detection, OCRResult, PlateRecord, ProcessingResult, VideoJob
 from src.pipeline.stream_reader import StreamReader
 from src.utils.image_processing import (
     crop_with_padding,
@@ -44,6 +44,7 @@ from src.utils.plate_validator import (
     province_name,
 )
 from src.utils.source import camera_label, redact_source, safe_filename
+from src.utils.video_transcoder import create_browser_video_writer
 
 LOGGER = get_logger(__name__)
 
@@ -268,10 +269,9 @@ class ALPRPipeline:
         writer: Optional[cv2.VideoWriter] = None
         if save_annotated:
             output_video = output_path / f"{video_path.stem}_annotated.mp4"
-            fourcc = cv2.VideoWriter_fourcc(*"mp4v")
             size = (reader.width, reader.height)
-            writer = cv2.VideoWriter(str(output_video), fourcc, reader.fps, size)
-            if not writer.isOpened():
+            writer, used_codec = create_browser_video_writer(output_video, reader.fps, size)
+            if writer is None or not writer.isOpened():
                 LOGGER.warning("Could not open video writer for %s", output_video)
                 writer = None
                 output_video = None
@@ -356,6 +356,9 @@ class ALPRPipeline:
         job.current_fps = processed_frames / elapsed
         job.eta_seconds = 0.0
         job.detected_plates_count = len(records)
+        if output_video and output_video.exists():
+            from api.serializers import media_url
+            job.processed_video_url = media_url(str(output_video))
         job.completed_at = datetime.now(timezone.utc).isoformat()
         _notify_job(progress_callback, job)
 
@@ -405,10 +408,10 @@ class ALPRPipeline:
         """Process a live camera/stream and emit plate records as they are confirmed.
 
         ``stop_event`` lets a caller stop the loop externally. ``frame_callback``
-        receives every annotated frame (for MJPEG/WebSocket streaming) and
+        receives the latest annotated frame (for MJPEG/WebSocket streaming) and
         ``record_callback`` is notified whenever new records are confirmed.
         """
-        job_id = f"job-{int(time.time() * 1000)}"
+        job_id = f"job-cam-{uuid.uuid4().hex[:12]}"
         label = camera_label(source, camera_name)
         output_path = (
             Path(output_dir).resolve()
@@ -427,6 +430,7 @@ class ALPRPipeline:
             stage="PROCESSING",
             created_at=created_at,
             video_url=source_url,
+            source_type="camera",
         )
 
         repository: Optional[PlateRepository] = None
@@ -446,6 +450,7 @@ class ALPRPipeline:
         job.total_frames = reader.frame_count
         job.duration_seconds = reader.duration_seconds
 
+        recording_fps = reader.fps
         output_video: Optional[Path] = (
             output_path / f"{label}_annotated.mp4" if save_annotated else None
         )
@@ -466,6 +471,34 @@ class ALPRPipeline:
             reader.fps,
             reconnect_attempts,
         )
+
+        # Decouple display from inference: a background thread pushes the
+        # freshest frame to the MJPEG callback at a steady rate while the main
+        # loop keeps running detection/OCR.  This keeps the live view smooth
+        # even when inference is slow.
+        _display_frame: dict[str, Optional[np.ndarray]] = {"frame": None}
+        _display_lock = threading.Lock()
+        _display_stop = threading.Event()
+
+        def _display_worker() -> None:
+            interval = 1.0 / max(1.0, float(stream_max_fps))
+            while not _display_stop.is_set():
+                with _display_lock:
+                    frame = _display_frame["frame"]
+                if frame is not None and frame_callback is not None:
+                    try:
+                        frame_callback(frame)
+                    except Exception as exc:  # noqa: BLE001
+                        LOGGER.debug("Frame callback failed: %s", exc)
+                _display_stop.wait(interval)
+
+        if frame_callback is not None:
+            _display_thread = threading.Thread(
+                target=_display_worker, name="camera-display", daemon=True
+            )
+            _display_thread.start()
+        else:
+            _display_thread = None
 
         reader.start()
         try:
@@ -489,12 +522,19 @@ class ALPRPipeline:
                 processed_frames = frame_index + 1
 
                 if frame_index % self.stride == 0:
-                    self._process_frame(
+                    # The recording has a fixed frame rate even if the live reader drops frames.
+                    pts_seconds = (
+                        frame_index / recording_fps
+                        if save_annotated
+                        else time.perf_counter() - started_at
+                    )
+                    matches = self._process_frame(
                         frame,
                         frame_index,
                         reader.fps,
                         states,
-                        pts_ms=int(round((time.perf_counter() - started_at) * 1000.0)),
+                        pts_ms=int(round(pts_seconds * 1000.0)),
+                        draw_annotations=False,
                     )
                     new_records = self._collect_realtime_records(
                         states=states,
@@ -518,19 +558,26 @@ class ALPRPipeline:
                             ", ".join(record.plate_display for record in new_records),
                         )
 
+                # Reuse the last detections between inference frames to keep labels steady.
+                for track, detection in matches:
+                    state = states.get(track.track_id)
+                    if state is not None and state.best_text:
+                        draw_plate_label(
+                            frame, detection.bbox, format_plate(state.best_text), state.best_confidence
+                        )
+                    else:
+                        draw_plate_label(frame, detection.bbox, None, detection.confidence)
+
                 if frame_callback is not None:
-                    try:
-                        frame_callback(frame)
-                    except Exception as exc:  # noqa: BLE001 - streaming is best effort
-                        LOGGER.debug("Frame callback failed: %s", exc)
+                    with _display_lock:
+                        _display_frame["frame"] = frame
 
                 if save_annotated and writer is None and not writer_failed:
                     height, width = frame.shape[:2]
-                    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                    writer = cv2.VideoWriter(
-                        str(output_video), fourcc, reader.fps, (width, height)
+                    writer, used_codec = create_browser_video_writer(
+                        output_video, recording_fps, (width, height)
                     )
-                    if not writer.isOpened():
+                    if writer is None or not writer.isOpened():
                         LOGGER.warning(
                             "Could not open video writer for %s", output_video
                         )
@@ -566,6 +613,9 @@ class ALPRPipeline:
             stopped = True
             LOGGER.warning("Real-time camera interrupted by user.")
         finally:
+            _display_stop.set()
+            if _display_thread is not None:
+                _display_thread.join(timeout=2.0)
             reader.stop()
             if writer is not None:
                 writer.release()
@@ -610,6 +660,14 @@ class ALPRPipeline:
         job.eta_seconds = 0.0
         job.detected_plates_count = len(records)
         job.completed_at = datetime.now(timezone.utc).isoformat()
+
+        if output_video and output_video.is_file() and output_video.stat().st_size > 0:
+            from api.serializers import media_url
+
+            job.processed_video_url = media_url(str(output_video))
+            job.duration_seconds = processed_frames / recording_fps
+            for record in records:
+                record.processed_video_url = job.processed_video_url
 
         results_json = output_path / "results.json"
         results_csv = output_path / "results.csv"
@@ -742,11 +800,13 @@ class ALPRPipeline:
         fps: float,
         states: dict[int, TrackState],
         pts_ms: int | None = None,
-    ) -> None:
+        *,
+        draw_annotations: bool = True,
+    ) -> list[tuple[Track, Detection]]:
         plate_detections = self.plate_detector.predict(frame)
         matches = self.tracker.update(plate_detections, frame_index)
         if not plate_detections:
-            return
+            return matches
 
         vehicle_detections = (
             self.vehicle_detector.predict(frame) if self.vehicle_detector else []
@@ -809,12 +869,14 @@ class ALPRPipeline:
                 state.best_quality = crop_quality
                 state.best_crop = crop.copy()
 
-            draw_plate_label(
-                frame,
-                detection.bbox,
-                format_plate(plate_number),
-                combined_confidence,
-            )
+            if draw_annotations:
+                draw_plate_label(
+                    frame,
+                    detection.bbox,
+                    format_plate(plate_number),
+                    combined_confidence,
+                )
+        return matches
 
     @staticmethod
     def _combined_confidence(
@@ -1026,7 +1088,7 @@ class ALPRPipeline:
                     pts_ms=first_pts_ms,
                     video_time_str=format_seconds(first_seconds),
                     timestamp=datetime.now(timezone.utc).isoformat(),
-                    video_url=str(video_path),
+                    video_url="",
                     votes=total_votes,
                     source=best_state.source,
                 )
@@ -1054,6 +1116,8 @@ class ALPRPipeline:
                 "detected_plates_count": job.detected_plates_count,
                 "created_at": job.created_at,
                 "completed_at": job.completed_at,
+                "source_type": job.source_type,
+                "processed_video_url": job.processed_video_url,
             },
             "records": [record.to_dict() for record in records],
         }

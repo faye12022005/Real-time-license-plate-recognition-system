@@ -12,8 +12,9 @@ import { useSearchParams } from "next/navigation";
 import { SafePlateImage } from "@/components/shared/SafePlateImage";
 import { VehicleBadge, PlateBadge } from "@/components/shared/Badge";
 import { VideoEvidenceModal } from "@/components/trace/VideoEvidenceModal";
+import { CameraRecordingsButton } from "@/components/trace/CameraRecordingsButton";
 import { alprApi } from "@/lib/api";
-import { resolveMediaUrl } from "@/lib/media";
+import { resolveMediaUrl, seekToPlate } from "@/lib/media";
 import { PlateRecord } from "@/types";
 import {
   Calendar,
@@ -39,9 +40,7 @@ import {
   X,
 } from "lucide-react";
 
-const CARD_MIN_WIDTH = 200;
-const GRID_GAP = 14;
-const GRID_PADDING = 32;
+const PAGE_SIZE = 12;
 
 interface TraceFilters {
   plate: string;
@@ -223,9 +222,6 @@ function TraceContent() {
   });
   const [sortOrder, setSortOrder] = useState<"desc" | "asc">("desc");
   const [page, setPage] = useState(1);
-  const [pageSize, setPageSize] = useState(18);
-  const resultsViewportRef = useRef<HTMLDivElement>(null);
-  const resultsGridRef = useRef<HTMLDivElement>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [activeId, setActiveId] = useState<string | null>(null);
   const [videoRecord, setVideoRecord] = useState<PlateRecord | null>(null);
@@ -243,43 +239,6 @@ function TraceContent() {
   useEffect(() => {
     void loadRecords();
   }, []);
-
-  // Tính toán số lượng thẻ vừa khít chiều cao và chiều rộng của màn hình Desktop
-  useEffect(() => {
-    const viewport = resultsViewportRef.current;
-    if (!viewport) return;
-
-    const measure = () => {
-      const availableWidth = viewport.clientWidth - GRID_PADDING;
-      const availableHeight = viewport.clientHeight - GRID_PADDING;
-      if (availableWidth < 150 || availableHeight < 150) return;
-
-      const columns = Math.max(
-        2,
-        Math.floor((availableWidth + GRID_GAP) / (CARD_MIN_WIDTH + GRID_GAP))
-      );
-      const cardWidth = (availableWidth - (columns - 1) * GRID_GAP) / columns;
-      const cardHeight = cardWidth * 0.625 + 92;
-
-      const rows = Math.max(
-        1,
-        Math.floor((availableHeight + GRID_GAP) / (cardHeight + GRID_GAP))
-      );
-
-      const calculatedSize = Math.max(8, columns * rows);
-      setPageSize(calculatedSize);
-    };
-
-    const observer = new ResizeObserver(measure);
-    observer.observe(viewport);
-    const frame = window.requestAnimationFrame(measure);
-    measure();
-
-    return () => {
-      window.cancelAnimationFrame(frame);
-      observer.disconnect();
-    };
-  }, [isLoading, records.length]);
 
   useEffect(() => {
     if (!initialQuery) return;
@@ -323,15 +282,15 @@ function TraceContent() {
       });
   }, [records, appliedFilters, sortOrder]);
 
-  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / pageSize));
+  const totalPages = Math.max(1, Math.ceil(filteredRecords.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
-  const pageStart =
-    filteredRecords.length === 0 ? 0 : (safePage - 1) * pageSize + 1;
-  const pageEnd = Math.min(safePage * pageSize, filteredRecords.length);
+  const pageOffset = (safePage - 1) * PAGE_SIZE;
+  const pageStart = filteredRecords.length === 0 ? 0 : pageOffset + 1;
+  const pageEnd = Math.min(pageOffset + PAGE_SIZE, filteredRecords.length);
 
   const visibleRecords = useMemo(
-    () => filteredRecords.slice((safePage - 1) * pageSize, safePage * pageSize),
-    [filteredRecords, safePage, pageSize]
+    () => filteredRecords.slice(pageOffset, pageEnd),
+    [filteredRecords, pageOffset, pageEnd]
   );
 
   useEffect(() => {
@@ -365,6 +324,53 @@ function TraceContent() {
     setActiveId(null);
     setPage(1);
   };
+
+  // Tối ưu UX bộ lọc: tự động áp dụng sau debounce 0.3s cho text/select,
+  // áp dụng ngay khi đã chọn đủ ngày/giờ bắt đầu & kết thúc.
+  const previousDraftRef = useRef<TraceFilters>(draftFilters);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    const previous = previousDraftRef.current;
+    const datesChanged =
+      previous.from !== draftFilters.from || previous.to !== draftFilters.to;
+    const datesComplete =
+      (draftFilters.from === "" && draftFilters.to === "") ||
+      (draftFilters.from !== "" && draftFilters.to !== "");
+
+    previousDraftRef.current = draftFilters;
+
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+      debounceTimerRef.current = null;
+    }
+
+    const apply = () => {
+      setAppliedFilters({ ...draftFilters });
+      setActiveId(null);
+      setPage(1);
+    };
+
+    if (datesChanged && datesComplete) {
+      // Đủ ngày/giờ → tìm kiếm ngay
+      apply();
+      return;
+    }
+
+    if (datesChanged && !datesComplete) {
+      // Chưa đủ ngày/giờ → chưa áp dụng
+      return;
+    }
+
+    // Text/select thay đổi → debounce 0.3s
+    debounceTimerRef.current = setTimeout(apply, 300);
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [draftFilters]);
 
   const resetFilters = () => {
     setDraftFilters({ ...EMPTY_FILTERS });
@@ -418,29 +424,32 @@ function TraceContent() {
   };
 
   return (
-    <div className="flex h-auto flex-col gap-2 min-[960px]:h-[calc(100vh-4.8rem)] min-[960px]:overflow-hidden">
-      {/* Page heading */}
-      <div className="flex shrink-0 items-center justify-between gap-3 px-1">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-primary-light text-primary border border-primary-border">
-            <ScanLine className="h-4 w-4" />
+    <div className="flex shrink-0 flex-col gap-3 min-[1152px]:min-h-[calc(100dvh-2rem)]">
+      {/* Header cố định ở trên, không di chuyển khi cuộn */}
+      <header className="sticky top-0 z-30 shrink-0 -mx-4 lg:-mx-6 px-4 lg:px-6 bg-background/95 backdrop-blur-md pt-4 lg:pt-6 pb-3 border-b border-border/60">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-primary-light text-primary border border-primary-border">
+              <ScanLine className="h-4 w-4" />
+            </div>
+            <div>
+              <h1 className="font-heading text-lg font-black tracking-tight text-content-primary leading-none">
+                Truy vết biển số xe
+              </h1>
+              <p className="text-[11px] text-content-muted mt-0.5">
+                Rà soát ảnh chụp và video bằng chứng theo thời gian, kênh camera và biển số
+              </p>
+            </div>
           </div>
-          <div>
-            <h1 className="font-heading text-lg font-black tracking-tight text-content-primary leading-none">
-              Truy vết biển số xe
-            </h1>
-            <p className="text-[11px] text-content-muted mt-0.5">
-              Rà soát ảnh chụp và video bằng chứng theo thời gian, kênh camera và biển số
-            </p>
-          </div>
+          <CameraRecordingsButton />
         </div>
-      </div>
+      </header>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface shadow-xl shadow-slate-200/60">
-        <div className="flex h-full min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden min-[960px]:flex-row">
+        <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col overflow-hidden min-[1152px]:flex-row">
           
           {/* CỘT TRÁI: Bộ lọc + Mục tiêu đang chọn + VIDEO BẰNG CHỨNG PHÓNG TO CHIẾM HẾT KHOẢNG TRỐNG */}
-          <aside className="w-full min-w-0 shrink-0 border-b border-border bg-surface-muted/20 min-[960px]:w-[320px] min-[1200px]:w-[340px] min-[960px]:border-b-0 min-[960px]:border-r flex flex-col h-full overflow-hidden">
+          <aside className="flex w-full min-w-0 shrink-0 flex-col overflow-hidden border-b border-border bg-surface-muted/20 min-[1152px]:w-[320px] min-[1152px]:border-b-0 min-[1152px]:border-r min-[1200px]:w-[340px]">
             {/* 1. Form bộ lọc truy vết */}
             <form onSubmit={handleSearch} className="shrink-0 space-y-2 p-2.5 border-b border-border">
               <div>
@@ -637,7 +646,7 @@ function TraceContent() {
               <div className="flex shrink-0 items-center justify-between text-[9px] font-bold uppercase tracking-wider text-content-muted mb-1.5">
                 <span className="flex items-center gap-1">
                   <Film className="h-3.5 w-3.5 text-primary" />
-                  Video bằng chứng trực tiếp
+                  Video bằng chứng AI
                 </span>
                 <button
                   type="button"
@@ -651,13 +660,14 @@ function TraceContent() {
               </div>
 
               <div className="flex-1 min-h-0 w-full relative overflow-hidden rounded-xl border border-slate-800 bg-slate-950 flex flex-col items-center justify-center shadow-inner">
-                {previewRecord?.video_url ? (
+                {previewRecord?.processed_video_url ? (
                   <video
                     key={previewRecord.id}
-                    src={resolveMediaUrl(previewRecord.video_url)}
+                    src={resolveMediaUrl(previewRecord.processed_video_url)}
                     controls
-                    autoPlay={false}
+                    playsInline
                     preload="metadata"
+                    onLoadedMetadata={(event) => seekToPlate(event.currentTarget, previewRecord.pts_ms, previewRecord.capture_duration_seconds)}
                     poster={
                       previewRecord.crop_image_url
                         ? resolveMediaUrl(previewRecord.crop_image_url)
@@ -678,15 +688,8 @@ function TraceContent() {
                       </div>
                     )}
                     <div className="relative z-10 flex flex-col items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setVideoRecord(previewRecord)}
-                        className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/90 text-white shadow-lg transition-transform hover:scale-105"
-                      >
-                        <Play className="ml-0.5 h-6 w-6" />
-                      </button>
                       <span className="text-[11px] font-semibold text-slate-200">
-                        Phát bằng chứng {previewRecord.plate_display}
+                        Chưa có video nhận diện AI cho biển số này
                       </span>
                       <span className="text-[9px] text-slate-400 font-mono">
                         Mốc: {previewRecord.video_time_str || "--:--"} · Kênh: {previewRecord.job_filename}
@@ -704,12 +707,15 @@ function TraceContent() {
             </div>
           </aside>
 
-          <section className="flex min-h-0 min-w-0 w-full max-w-full flex-col overflow-hidden bg-surface min-[960px]:w-auto min-[960px]:flex-1">
+          <section
+            aria-labelledby="trace-results-title"
+            className="flex min-h-0 w-full min-w-0 max-w-full flex-col overflow-hidden bg-surface min-[1152px]:w-auto min-[1152px]:flex-1"
+          >
             
             {/* Top Toolbar */}
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-2.5">
               <div className="flex items-center gap-2">
-                <h2 className="font-heading text-sm font-bold text-content-primary">
+                <h2 id="trace-results-title" className="font-heading text-sm font-bold text-content-primary">
                   Ảnh chụp nhận diện
                 </h2>
                 <span className="rounded-md border border-border bg-surface-muted px-2 py-0.5 font-mono text-[10px] font-bold text-content-secondary">
@@ -879,15 +885,9 @@ function TraceContent() {
                 )}
               </div>
             ) : (
-              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                <div
-                  ref={resultsViewportRef}
-                  className="flex-1 min-h-0 w-full overflow-y-auto p-3.5"
-                >
-                  <div
-                    ref={resultsGridRef}
-                    className="grid grid-cols-[repeat(auto-fill,minmax(200px,1fr))] gap-3 content-start"
-                  >
+              <div className="flex flex-1 flex-col">
+                <div className="flex flex-1 p-2 sm:p-3">
+                  <div className="grid min-h-[22rem] min-w-0 flex-1 grid-cols-4 grid-rows-3 gap-2 sm:gap-2.5">
                     {visibleRecords.map((record) => {
                       const isActive = previewRecord?.id === record.id;
                       const isSelected = selectedIds.has(record.id);
@@ -906,14 +906,13 @@ function TraceContent() {
                               setActiveId(record.id);
                             }
                           }}
-                          className={`group relative cursor-pointer overflow-hidden rounded-2xl border bg-surface text-left outline-none transition-all duration-200 flex flex-col ${
+                          className={`group relative flex min-h-0 min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-surface text-left outline-none transition-all duration-200 ${
                             isActive
                               ? "border-primary ring-2 ring-primary/20 shadow-lg shadow-primary/10 bg-primary-light/5"
                               : "border-border hover:border-slate-300 hover:shadow-md"
                           }`}
                         >
-                          {/* Ảnh chụp nhận diện to rõ */}
-                          <div className="relative aspect-[16/10] w-full overflow-hidden bg-slate-100 flex items-center justify-center">
+                          <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-slate-100">
                             <SafePlateImage
                               src={record.crop_image_url}
                               alt={record.plate_display || record.plate_number}
@@ -934,7 +933,7 @@ function TraceContent() {
                                   : `Chọn ${record.plate_display}`
                               }
                               aria-pressed={isSelected}
-                              className={`absolute left-2 top-2 flex h-4.5 w-4.5 items-center justify-center rounded-md border transition-colors shadow-xs ${
+                              className={`absolute left-1.5 top-1.5 z-10 flex h-4 w-4 items-center justify-center rounded border shadow-xs transition-colors ${
                                 isSelected
                                   ? "border-primary bg-primary text-white"
                                   : "border-slate-300 bg-white/80 text-transparent hover:border-primary"
@@ -944,8 +943,11 @@ function TraceContent() {
                             </button>
 
                             {/* Mốc thời gian video */}
-                            <span className="absolute right-2 top-2 rounded-md bg-slate-950/80 px-1.5 py-0.5 font-mono text-[9px] font-bold text-white backdrop-blur-xs shadow-xs">
+                            <span className="pointer-events-none absolute right-1.5 top-1.5 z-10 rounded bg-slate-950/80 px-1 py-px font-mono text-[9px] font-bold text-white">
                               {record.video_time_str || "--:--"}
+                            </span>
+                            <span className="pointer-events-none absolute bottom-1.5 right-1.5 z-10 rounded border border-emerald-200 bg-emerald-50 px-1 py-px font-mono text-[9px] font-bold text-status-success">
+                              {Math.round(record.confidence_score * 100)}%
                             </span>
 
                             {/* Overlay nút phát video khi hover */}
@@ -958,35 +960,29 @@ function TraceContent() {
                               aria-label={`Xem video ${record.plate_display}`}
                               className="absolute inset-0 flex items-center justify-center bg-transparent text-transparent transition-all group-hover:bg-slate-950/20 group-hover:text-white"
                             >
-                              <span className="flex h-9 w-9 items-center justify-center rounded-full border border-white/40 bg-slate-950/75 text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
+                              <span className="flex h-7 w-7 items-center justify-center rounded-full border border-white/40 bg-slate-950/75 text-white opacity-0 shadow-lg transition-opacity group-hover:opacity-100">
                                 <Play className="ml-0.5 h-4 w-4" />
                               </span>
                             </button>
                           </div>
 
-                          {/* Thông số biển số & AI bóc tách to rõ */}
-                          <div className="p-2.5 space-y-1.5 flex-1 flex flex-col justify-between">
-                            <div className="flex items-center justify-between gap-1">
-                              <p className="truncate font-mono text-base font-black tracking-wide text-content-primary">
-                                {record.plate_display || record.plate_number}
-                              </p>
-                              <span className="shrink-0 rounded-md border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 font-mono text-[10px] font-black text-status-success">
-                                {Math.round(record.confidence_score * 100)}%
-                              </span>
-                            </div>
+                          <div className="min-w-0 shrink-0 space-y-0.5 px-1.5 py-1 sm:px-2">
+                            <p className="truncate font-mono text-[clamp(0.625rem,1vw,0.9375rem)] font-black leading-tight text-content-primary">
+                              {record.plate_display || record.plate_number}
+                            </p>
 
-                            <div className="flex items-center justify-between text-xs">
+                            <div className="flex min-w-0 items-center justify-between gap-1 whitespace-nowrap">
                               <VehicleBadge type={record.vehicle_type} />
-                              <span className="flex items-center gap-1 text-[11px] font-semibold text-content-secondary truncate max-w-[110px]">
-                                <MapPin className="h-3 w-3 text-content-muted shrink-0" />
-                                {record.province || getProvinceFromPlate(record.plate_number)}
+                              <span className="flex min-w-0 items-center gap-0.5 text-[10px] font-semibold text-content-secondary">
+                                <MapPin className="h-2.5 w-2.5 shrink-0 text-content-muted" />
+                                <span className="truncate">{record.province || getProvinceFromPlate(record.plate_number)}</span>
                               </span>
                             </div>
 
-                            <div className="flex items-center justify-between text-[10px] text-content-muted pt-1 border-t border-border/60">
-                              <span className="font-mono truncate max-w-[120px]">{formatDateTime(record.timestamp)}</span>
+                            <div className="flex min-w-0 items-center justify-between gap-1 border-t border-border/60 pt-0.5 text-[9px] text-content-muted">
+                              <span className="truncate font-mono">{formatDateTime(record.timestamp)}</span>
                               {record.speed_kmh ? (
-                                <span className="flex items-center gap-0.5 font-mono font-semibold text-content-primary">
+                                <span className="flex shrink-0 items-center gap-0.5 font-mono font-semibold text-content-primary">
                                   <Gauge className="h-2.5 w-2.5 text-content-muted" />
                                   {record.speed_kmh}km/h
                                 </span>

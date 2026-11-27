@@ -53,6 +53,10 @@ class CameraConnector:
         try:
             source = int(rtsp_url) if rtsp_url.isdigit() else rtsp_url
             cap = cv2.VideoCapture(source)
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:  # noqa: BLE001
+                pass
             if not cap.isOpened():
                 return False, f"Không thể kết nối tới Camera: {rtsp_url}"
 
@@ -71,12 +75,16 @@ class CameraConnector:
         try:
             source = int(rtsp_url) if rtsp_url.isdigit() else rtsp_url
             cap = cv2.VideoCapture(source)
+            try:
+                cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            except Exception:  # noqa: BLE001
+                pass
             if not cap.isOpened():
                 return None
 
-            # Skip a few buffer frames to get the latest real-time frame
+            # Drain the capture buffer so we return the freshest frame (low latency).
             frame = None
-            for _ in range(3):
+            for _ in range(5):
                 ret, temp_frame = cap.read()
                 if ret and temp_frame is not None:
                     frame = temp_frame
@@ -143,7 +151,7 @@ class CameraConnector:
         """Detect + OCR a plate, enforcing the configured confidence threshold."""
         detections = self.detector.predict(frame)
         plate_str = fallback_plate or ""
-        confidence = 1.0 if fallback_plate else 0.0
+        confidence = 0.0  # Manual input is not an AI confidence score.
         cropped_roi = None
 
         if detections:
@@ -167,8 +175,7 @@ class CameraConnector:
                     confidence = ocr_conf
 
         if not plate_str:
-            plate_str = "51F88234"
-            confidence = 0.95
+            raise ValueError("Không nhận diện được biển số. Vui lòng chụp lại hoặc nhập biển số thủ công.")
 
         if confidence < min_confidence and not fallback_plate:
             raise ValueError(
@@ -208,6 +215,9 @@ class CameraConnector:
             return session
         if session.get("is_blacklisted"):
             session["barrier_reason"] = "Biển số nằm trong danh sách đen, không tự động mở barie."
+            return session
+        if direction == "EXIT" and not session.get("is_plate_matched"):
+            session["barrier_reason"] = "Biển số vào/ra không khớp."
             return session
 
         try:

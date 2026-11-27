@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import queue
+import sys
 import threading
 from pathlib import Path
 from typing import Iterator, Optional
@@ -58,18 +59,38 @@ class StreamReader:
         )
 
     def _configure_rtsp(self) -> None:
-        """Prefer TCP for RTSP to reduce packet loss on unstable networks."""
-        if isinstance(self.source, str) and self.source.lower().startswith("rtsp://"):
-            os.environ.setdefault(
-                "OPENCV_FFMPEG_CAPTURE_OPTIONS", "rtsp_transport;tcp"
-            )
+        """Configure low-latency capture options for network streams (RTSP, HTTP)."""
+        if isinstance(self.source, str) and (self.source.lower().startswith("rtsp://") or self.source.lower().startswith("rtsps://")):
+            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp"
+        else:
+            os.environ.pop("OPENCV_FFMPEG_CAPTURE_OPTIONS", None)
 
     def _open_capture(self) -> cv2.VideoCapture:
-        source = self.source if isinstance(self.source, int) else str(self.source)
-        capture = cv2.VideoCapture(source)
+        from src.utils.camera_store import normalize_stream_url
+
+        source = self.source
+        if isinstance(source, str) and str(source).strip().isdigit():
+            source = int(str(source).strip())
+        elif isinstance(source, str):
+            source = normalize_stream_url(source)
+
+        if sys.platform == "win32" and isinstance(source, int):
+            capture = cv2.VideoCapture(source, cv2.CAP_DSHOW)
+            if not capture.isOpened():
+                capture.release()
+                capture = cv2.VideoCapture(source)
+        else:
+            capture = cv2.VideoCapture(source)
+
         if not capture.isOpened():
             capture.release()
             raise ValueError(f"Cannot open video source: {redact_source(source)}")
+        # Minimise the decoder/capture buffer so live display tracks the freshest
+        # frame instead of a queue of stale frames (reduces perceived latency).
+        try:
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        except Exception:  # noqa: BLE001 - not every backend honours this
+            pass
         return capture
 
     def _read_metadata(self) -> None:

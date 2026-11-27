@@ -22,6 +22,12 @@ import {
   X,
 } from "lucide-react";
 
+function formatJobTime(value?: string | null) {
+  if (!value) return "—";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? "—" : parsed.toLocaleString("vi-VN");
+}
+
 export default function UploadPage() {
   const [jobs, setJobs] = useState<VideoJob[]>([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -44,6 +50,10 @@ export default function UploadPage() {
 
   useEffect(() => {
     fetchJobs();
+    const timer = window.setInterval(() => {
+      void alprApi.getJobs().then(setJobs);
+    }, 5000);
+    return () => window.clearInterval(timer);
   }, []);
 
   const handleJobUpdated = (jobId: string, updates: Partial<VideoJob>) => {
@@ -140,15 +150,17 @@ export default function UploadPage() {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div>
-        <h1 className="font-heading font-black text-2xl text-content-primary tracking-tight">
-          Upload & Xử lý
-        </h1>
-        <p className="text-xs text-content-muted mt-1">
-          Tải lên video camera giao thông để hệ thống tự động bóc tách tất cả biển số xe và nạp vào cơ sở dữ liệu
-        </p>
-      </div>
+      {/* Header cố định ở trên, không di chuyển khi cuộn */}
+      <header className="sticky top-0 z-30 -mx-4 lg:-mx-6 px-4 lg:px-6 bg-background/95 backdrop-blur-md pt-4 lg:pt-6 pb-3.5 border-b border-border/60">
+        <div>
+          <h1 className="font-heading font-black text-2xl text-content-primary tracking-tight">
+            Upload & Xử lý
+          </h1>
+          <p className="text-xs text-content-muted mt-1">
+            Tải lên video camera giao thông để hệ thống tự động bóc tách tất cả biển số xe và nạp vào cơ sở dữ liệu
+          </p>
+        </div>
+      </header>
 
       {/* Multi-file Upload Queue Zone */}
       <div className="bg-surface border border-border rounded-bento p-6 shadow-bento space-y-3">
@@ -161,7 +173,7 @@ export default function UploadPage() {
           </p>
         </div>
         <VideoUploadZone
-          onJobCreated={(newJob) => setJobs((prev) => [newJob, ...prev])}
+          onJobCreated={(newJob) => setJobs((prev) => [newJob, ...prev.filter((j) => j.id !== newJob.id)])}
           onJobUpdated={handleJobUpdated}
           onOpenVideoModal={(job) => setSelectedJobForVideo(job)}
         />
@@ -286,6 +298,8 @@ export default function UploadPage() {
                             ? "HOÀN TẤT"
                             : job.stage === "FAILED"
                             ? "LỖI"
+                            : job.stage === "QUEUED"
+                            ? "ĐANG CHỜ"
                             : "ĐANG XỬ LÝ"}
                         </span>
                       </td>
@@ -297,14 +311,14 @@ export default function UploadPage() {
                             <span>
                               {job.processed_frames}/{job.total_frames} frames
                             </span>
-                            <span>{job.overall_progress_pct}%</span>
+                            <span>{Math.round(job.overall_progress_pct || 0)}%</span>
                           </div>
                           <div className="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
                             <div
                               className={`h-full rounded-full ${
                                 job.stage === "COMPLETED" ? "bg-status-success" : "bg-primary"
                               }`}
-                              style={{ width: `${job.overall_progress_pct}%` }}
+                              style={{ width: `${Math.min(100, Math.max(0, Math.round(job.overall_progress_pct || 0)))}%` }}
                             />
                           </div>
                         </div>
@@ -317,12 +331,12 @@ export default function UploadPage() {
 
                       {/* Thời gian */}
                       <td className="py-3 px-4 text-content-muted font-mono text-[11px]">
-                        {new Date(job.created_at).toLocaleString("vi-VN")}
+                        {formatJobTime(job.created_at)}
                       </td>
 
                       {/* Tốc độ AI */}
                       <td className="py-3 px-4 text-right font-mono font-semibold text-content-secondary">
-                        {job.current_fps} FPS
+                        {Math.round(job.current_fps || 0)} FPS
                       </td>
 
                       {/* Thao tác (Xem Video, Xem Biển số, Xóa Video) */}

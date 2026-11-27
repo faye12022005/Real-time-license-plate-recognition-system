@@ -156,21 +156,30 @@ def draw_detections(
 def draw_plate_label(
     image: np.ndarray,
     bbox: BBox,
-    text: str,
+    text: str | None,
     confidence: float,
     color: tuple[int, int, int] = (0, 200, 255),
 ) -> None:
-    """Draw a plate box and label directly onto an image."""
+    """Draw a plate box and, when available, the recognized number."""
     x1, y1, x2, y2 = bbox
     cv2.rectangle(image, (x1, y1), (x2, y2), color, 2)
+    if not text:
+        return
+
     label = f"{text} ({confidence:.2f})"
     (tw, th), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-    top = max(0, y1 - th - baseline - 6)
-    cv2.rectangle(image, (x1, top), (x1 + tw + 6, y1), color, -1)
+    height, width = image.shape[:2]
+    label_width = tw + 6
+    label_height = th + baseline + 6
+    left = max(0, min(x1, width - label_width))
+    top = y1 - label_height
+    if top < 0:
+        top = max(0, min(y2 + 1, height - label_height))
+    cv2.rectangle(image, (left, top), (left + label_width - 1, top + label_height - 1), color, -1)
     cv2.putText(
         image,
         label,
-        (x1 + 3, max(th + 2, y1 - baseline - 3)),
+        (left + 3, top + th + 3),
         cv2.FONT_HERSHEY_SIMPLEX,
         0.6,
         (0, 0, 0),

@@ -85,9 +85,11 @@ class VideoJob:
     eta_seconds: float = 0.0
     detected_plates_count: int = 0
     video_url: Optional[str] = None
+    processed_video_url: Optional[str] = None
     error_message: Optional[str] = None
     created_at: str = ""
     completed_at: Optional[str] = None
+    source_type: str = "upload"
 
 
 @dataclass
@@ -113,6 +115,7 @@ class PlateRecord:
     video_url: Optional[str] = None
     votes: int = 0
     source: str = ""
+    processed_video_url: Optional[str] = None
 
     def to_dict(self) -> dict:
         return {
@@ -133,6 +136,7 @@ class PlateRecord:
             "timestamp": self.timestamp,
             "speed_kmh": self.speed_kmh,
             "video_url": self.video_url,
+            "processed_video_url": self.processed_video_url,
             "votes": int(self.votes),
             "source": self.source,
         }

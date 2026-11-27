@@ -1,12 +1,17 @@
-"""Tests for record consolidation in the ALPR pipeline."""
+"""Tests for record consolidation and live annotations in the ALPR pipeline."""
 
 from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
 
-from src.models import VideoJob
+import numpy as np
+
+from src.core.tracker import IoUTracker
+from src.models import Detection, OCRResult, VideoJob
+from src.pipeline import alpr_pipeline
 from src.pipeline.alpr_pipeline import ALPRPipeline, TrackState
+from src.utils.plate_validator import format_plate
 
 
 def make_state(
@@ -227,3 +232,66 @@ def test_collect_realtime_records_keeps_active_unconfirmed_track() -> None:
 
     assert records == []
     assert states[1] is state
+
+
+def test_live_plate_annotations_cover_skipped_frames_without_stale_boxes(
+    monkeypatch, tmp_path: Path
+) -> None:
+    pipeline = make_pipeline()
+    pipeline.stride = 2
+    pipeline.tracker = IoUTracker()
+    pipeline.vehicle_detector = None
+    plate = Detection(270, 12, 310, 31, 0.9, 0, "plate")
+    detections = iter(([plate], [plate], [plate], []))
+    readings = iter((
+        OCRResult("", 0, "char"),
+        OCRResult("51F88234", 0.6, "char"),
+        OCRResult("", 0, "char"),
+    ))
+    pipeline.plate_detector = SimpleNamespace(predict=lambda frame: next(detections))
+    pipeline.ocr = SimpleNamespace(read=lambda crop: next(readings))
+
+    frames = [np.full((180, 320, 3), index, dtype=np.uint8) for index in range(8)]
+    reader = SimpleNamespace(
+        frame_count=0, duration_seconds=0, fps=25, frames=lambda: iter(frames),
+        start=lambda: None, stop=lambda: None,
+    )
+    monkeypatch.setattr(alpr_pipeline, "StreamReader", lambda *args, **kwargs: reader)
+    monkeypatch.setattr(alpr_pipeline.settings, "OUTPUT_DIR", tmp_path)
+    written = []
+    writer = SimpleNamespace(isOpened=lambda: True, write=written.append, release=lambda: None)
+
+    def create_writer(path, fps, size):
+        path.write_bytes(b"annotated-camera")
+        return writer, "test"
+
+    monkeypatch.setattr(alpr_pipeline, "create_browser_video_writer", create_writer)
+
+    labels = []
+    draw_plate_label = alpr_pipeline.draw_plate_label
+
+    def capture_label(frame, bbox, text, confidence):
+        labels.append((int(frame[0, 0, 0]), bbox, text))
+        draw_plate_label(frame, bbox, text, confidence)
+
+    monkeypatch.setattr(alpr_pipeline, "draw_plate_label", capture_label)
+    result = pipeline.process_camera(
+        0, output_dir=tmp_path, save_annotated=True, display=False, save_db=False
+    )
+
+    number = format_plate("51F88234")
+    assert [record.plate_display for record in result.records] == [number]
+    assert result.job.source_type == "camera"
+    assert result.job.duration_seconds == 8 / 25
+    assert result.job.processed_video_url == "/media/camera_0_annotated.mp4"
+    assert result.records[0].processed_video_url == result.job.processed_video_url
+    assert result.records[0].pts_ms == 2 * 1000 / 25
+    assert labels == [
+        (index, plate.bbox, text)
+        for index, text in enumerate((None, None, number, number, number, number))
+    ]
+    assert len(written) == len(frames)
+    for frame in written[:6]:
+        assert tuple(frame[plate.y1, plate.x1]) == (0, 200, 255)
+    for index, frame in enumerate(written[6:], start=6):
+        assert np.all(frame == index)
