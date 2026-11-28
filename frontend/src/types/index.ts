@@ -121,6 +121,8 @@ export type CameraType = "ENTRY" | "EXIT" | "TWO_WAY";
 export type ParkingTicketType = "RESIDENT" | "GUEST" | "STAFF";
 export type ParkingSessionStatus = "PARKED" | "COMPLETED" | "CANCELLED";
 
+export type CameraDirectionSign = "up" | "down" | "left" | "right";
+
 export interface ParkingCamera {
   id: string;
   name: string;
@@ -131,6 +133,7 @@ export interface ParkingCamera {
   fps_limit: number;
   is_active: number;
   parking_enabled?: number;
+  two_way_entry_sign?: CameraDirectionSign;
   last_heartbeat?: string;
   created_at: string;
   updated_at: string;
@@ -147,6 +150,7 @@ export interface CameraInput {
   fps_limit: number;
   is_active: number;
   parking_enabled?: boolean;
+  two_way_entry_sign?: CameraDirectionSign;
 }
 
 /** Kết quả kiểm tra tín hiệu camera (POST /parking/cameras/{id}/test). */
@@ -407,4 +411,162 @@ export interface DatabaseStatus {
   total_records?: number;
   message?: string;
   error?: string;
+}
+
+// =========================================================================
+// HÀNG CHỜ XỬ LÝ NGOẠI LỆ BÃI XE (Parking Exception Queue)
+// =========================================================================
+
+export type ExceptionType =
+  | "UNREADABLE_PLATE"
+  | "MULTIPLE_MATCHES"
+  | "EXIT_WITHOUT_ENTRY"
+  | "LOST_TICKET"
+  | "PLATE_MISMATCH"
+  | "MANUAL_CORRECTION"
+  | "DIRECTION_UNKNOWN";
+
+export type ExceptionStatus = "PENDING" | "RESOLVED" | "REJECTED";
+
+export interface ParkingException {
+  id: string;
+  exception_type: ExceptionType;
+  plate_number: string;
+  plate_display: string;
+  corrected_plate_number?: string | null;
+  corrected_plate_display?: string | null;
+  correction_reason?: string | null;
+  direction: "ENTRY" | "EXIT" | "UNKNOWN";
+  gate_name?: string | null;
+  camera_id?: string | null;
+  session_id?: string | null;
+  original_image_url?: string | null;
+  corrected_image_url?: string | null;
+  status: ExceptionStatus;
+  created_by?: string | null;
+  resolved_by?: string | null;
+  resolved_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ParkingExceptionStats {
+  PENDING: number;
+  RESOLVED: number;
+  REJECTED: number;
+  total: number;
+}
+
+export interface ParkingExceptionCreate {
+  exception_type: ExceptionType;
+  plate_number: string;
+  plate_display: string;
+  direction?: "ENTRY" | "EXIT" | "UNKNOWN";
+  gate_name?: string;
+  camera_id?: string;
+  session_id?: string;
+  original_image_url?: string;
+}
+
+export interface ParkingExceptionResolve {
+  corrected_plate_number?: string | null;
+  correction_reason: string;
+  resolved_by: string;
+  status: ExceptionStatus;
+}
+
+// =========================================================================
+// BÀN GIAO CA & ĐỐI SOÁT DOANH THU (Shift Handover)
+// =========================================================================
+
+export interface ShiftGateCount {
+  gate_name: string;
+  count: number;
+}
+
+export interface ShiftReport {
+  window: { started_at: string; ended_at: string };
+  entries: {
+    count: number;
+    resident: number;
+    guest: number;
+    by_gate: ShiftGateCount[];
+  };
+  exits: {
+    count: number;
+    resident: number;
+    guest: number;
+    by_gate: ShiftGateCount[];
+  };
+  revenue: {
+    paid_vnd: number;
+    paid_count: number;
+    free_resident_count: number;
+    unpaid_count: number;
+    plate_mismatch_count: number;
+  };
+  open_sessions: ParkingSession[];
+  open_count: number;
+  exceptions: {
+    total: number;
+    pending: number;
+    resolved: number;
+    rejected: number;
+  };
+}
+
+export interface ShiftHandover {
+  id: string;
+  shift_name: string;
+  started_at: string;
+  ended_at: string;
+  opened_by?: string | null;
+  closed_by?: string | null;
+  notes?: string | null;
+  created_at: string;
+  report: ShiftReport;
+}
+
+export interface ShiftHandoverCreate {
+  shift_name: string;
+  started_at: string;
+  ended_at: string;
+  opened_by?: string;
+  closed_by: string;
+  notes?: string;
+}
+
+// =========================================================================
+// AUTHENTICATION & AUTHORIZATION
+// =========================================================================
+
+export type UserRole = "ADMIN" | "GUARD" | "VIEWER";
+
+export interface User {
+  id: string;
+  username: string;
+  email?: string | null;
+  full_name?: string | null;
+  role: UserRole;
+  is_active: number;
+  last_login_at?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Token {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
+}
+
+export interface LoginRequest {
+  username: string;
+  password: string;
+}
+
+export interface LoginResponse {
+  access_token: string;
+  token_type: string;
+  expires_in: number;
 }

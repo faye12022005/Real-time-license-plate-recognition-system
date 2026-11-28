@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from api.camera_manager import (
@@ -386,6 +386,18 @@ def camera_status() -> dict:
 @router.get("/records", summary="Biển số đã xác nhận từ tất cả camera đang chạy")
 def camera_records() -> dict:
     return {"records": manager.records()}
+
+
+@router.get("/replay/{session_id}/{name}", summary="Video tua lại của phiên camera")
+def camera_replay(session_id: str, name: Literal["index.m3u8", "stream.mp4"]) -> Response:
+    session = manager.get(session_id)
+    path = session.replay.file(name) if session and session.id == session_id else None
+    if path is None:
+        raise HTTPException(status_code=404, detail="Phiên camera chưa có video tua lại.")
+    headers = {"Cache-Control": "no-store"}
+    if name == "index.m3u8":
+        return Response(path.read_bytes(), media_type="application/vnd.apple.mpegurl", headers=headers)
+    return FileResponse(path, media_type="video/mp4", headers=headers)
 
 
 @router.get("/recordings", summary="Danh sách video nhận diện đã ghi từ camera")

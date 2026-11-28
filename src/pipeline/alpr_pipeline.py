@@ -82,6 +82,14 @@ class TrackState:
     vehicle_type: str = "car"
     plate_type: str = "white"
     source: str = ""
+    start_center: Optional[tuple[float, float]] = None
+    last_center: Optional[tuple[float, float]] = None
+
+    def observe_center(self, center: tuple[float, float]) -> None:
+        """Ghi lại quỹ đạo tâm biển số để xác định chiều xe ở cổng hai chiều."""
+        if self.start_center is None:
+            self.start_center = center
+        self.last_center = center
 
 
 def _trailing_digits(plate: str) -> str:
@@ -726,6 +734,8 @@ class ALPRPipeline:
 
         for track, detection in matches:
             state = states.get(track.track_id)
+            if state is not None:
+                state.observe_center(detection.center)
             if state is not None and state.votes:
                 top_votes = max(state.votes.values())
                 if top_votes >= self.min_votes and state.best_confidence >= self.high_confidence_accept:
@@ -755,7 +765,12 @@ class ALPRPipeline:
 
             state = states.get(track.track_id)
             if state is None:
-                state = TrackState(track_id=track.track_id, first_pts_ms=pts_ms)
+                state = TrackState(
+                    track_id=track.track_id,
+                    first_pts_ms=pts_ms,
+                    start_center=detection.center,
+                    last_center=detection.center,
+                )
                 states[track.track_id] = state
             state.last_frame_index = frame_index
 
@@ -969,6 +984,12 @@ class ALPRPipeline:
                 if written:
                     crop_reference = str(crop_path)
 
+            motion_dx = 0.0
+            motion_dy = 0.0
+            if best_state.start_center and best_state.last_center:
+                motion_dx = best_state.last_center[0] - best_state.start_center[0]
+                motion_dy = best_state.last_center[1] - best_state.start_center[1]
+
             first_seconds = first_pts_ms / 1000.0
             records.append(
                 PlateRecord(
@@ -990,6 +1011,8 @@ class ALPRPipeline:
                     video_url="",
                     votes=total_votes,
                     source=best_state.source,
+                    motion_dx=motion_dx,
+                    motion_dy=motion_dy,
                 )
             )
 

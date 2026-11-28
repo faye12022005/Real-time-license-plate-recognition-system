@@ -31,9 +31,11 @@ import {
 import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
 import { SafePlateImage } from "@/components/shared/SafePlateImage";
 import { CameraSettingsModal } from "@/components/camera/CameraSettingsModal";
+import { CameraStreamView } from "@/components/camera/CameraStreamView";
 import { AddHttpCameraModal } from "@/components/camera/AddHttpCameraModal";
 import { CameraRecordingsButton } from "@/components/trace/CameraRecordingsButton";
 import {
+  cameraReplayUrl,
   cameraStreamUrl,
   deleteConfiguredCamera,
   discoverCameras,
@@ -89,7 +91,6 @@ export default function CameraPage() {
   const [backendOnline, setBackendOnline] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [streamError, setStreamError] = useState<Record<string, boolean>>({});
   const [streamKey, setStreamKey] = useState(0);
 
   // Danh sách camera khả dụng & camera được tick chọn
@@ -327,7 +328,6 @@ export default function CameraPage() {
 
     setBusy(true);
     setError(null);
-    setStreamError({});
 
     try {
       const res = await syncActiveCameras({
@@ -402,7 +402,7 @@ export default function CameraPage() {
   }, [sessions, session]);
 
   return (
-    <div className="h-full flex flex-col min-h-0 overflow-hidden pb-2">
+    <div className="flex h-[100dvh] min-h-0 flex-col overflow-hidden pb-2">
       {/* 1. Header Cố Định Trên Cùng (Không Di Chuyển Khi Cuộn) */}
       <header className="sticky top-0 z-30 shrink-0 -mx-4 lg:-mx-6 px-4 lg:px-6 bg-background/95 backdrop-blur-md pt-3 pb-3 border-b border-border/60">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -638,35 +638,15 @@ export default function CameraPage() {
       )}
 
       {/* 2. GIAO DIỆN CHÍNH: 2 Cột (Màn hình Camera + Màn hình Biển số xe vừa mới quét được) */}
-      <div className="flex-1 min-h-0 grid grid-cols-1 xl:grid-cols-12 gap-4 pt-3 pb-2 overflow-hidden">
+      <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,2fr)_minmax(0,1fr)] gap-4 overflow-hidden pt-3 pb-2 xl:grid-cols-12 xl:grid-rows-1">
         {/* CỘT TRÁI: MÀN HÌNH CAMERA ĐỘC LẬP TỪNG Ô */}
-        <div className="xl:col-span-8 2xl:col-span-9 h-full flex flex-col min-h-0 rounded-2xl border border-border bg-slate-950 overflow-hidden relative shadow-lg">
+        <section aria-label="Khung camera trực tiếp" className="relative min-h-0 min-w-0 overflow-hidden rounded-2xl border border-border bg-slate-950 shadow-lg xl:col-span-8 2xl:col-span-9">
           {isRunning && runningSessions.length > 0 ? (
             runningSessions.length === 1 ? (
               /* Đơn Camera: Hiển thị 1 màn hình lớn */
-              <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden group">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  key={streamKey}
-                  src={cameraStreamUrl(runningSessions[0].id, streamKey)}
-                  alt={runningSessions[0].label}
-                  className="w-full h-full object-contain select-none"
-                  onError={() =>
-                    setStreamError((prev) => ({
-                      ...prev,
-                      [runningSessions[0].id]: true,
-                    }))
-                  }
-                  onLoad={() =>
-                    setStreamError((prev) => ({
-                      ...prev,
-                      [runningSessions[0].id]: false,
-                    }))
-                  }
-                />
-
+              <div className="group absolute inset-0 flex items-center justify-center overflow-hidden bg-black">
                 {/* Chú thích REC & FPS góc trên trái */}
-                <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-xl bg-slate-950/80 px-3 py-1.5 text-xs font-mono font-bold text-white border border-slate-700/80 backdrop-blur-md shadow-md">
+                <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2 rounded-xl bg-slate-950/80 px-3 py-1.5 text-xs font-mono font-bold text-white border border-slate-700/80 backdrop-blur-md shadow-md">
                   <span className="h-2.5 w-2.5 animate-tech-pulse rounded-full bg-red-500" />
                   <span className="text-red-400 font-bold uppercase tracking-wider">REC</span>
                   <span className="text-slate-500">|</span>
@@ -680,7 +660,7 @@ export default function CameraPage() {
                 </div>
 
                 {/* Chú thích Tên Camera góc trên phải */}
-                <div className="pointer-events-none absolute right-3 top-3 flex items-center gap-2 rounded-xl bg-slate-950/80 px-3 py-1.5 text-xs font-mono text-white border border-slate-700/80 backdrop-blur-md shadow-md">
+                <div className="pointer-events-none absolute right-3 top-3 z-10 flex items-center gap-2 rounded-xl bg-slate-950/80 px-3 py-1.5 text-xs font-mono text-white border border-slate-700/80 backdrop-blur-md shadow-md">
                   <Camera className="w-3.5 h-3.5 text-primary" />
                   <span className="font-semibold text-slate-200 truncate max-w-[200px]">
                     {runningSessions[0].label || "Camera"}
@@ -690,64 +670,74 @@ export default function CameraPage() {
                   </span>
                 </div>
 
-                {/* Thanh HUD Thông Số Ở Cạnh Dưới Màn Hình */}
-                <div className="absolute bottom-3 inset-x-3 flex flex-wrap items-center justify-between gap-2.5 bg-slate-950/85 backdrop-blur-md px-4 py-2 rounded-xl border border-slate-800/90 text-white shadow-xl pointer-events-auto">
-                  <div className="flex items-center gap-4 text-xs font-mono">
-                    <div className="flex items-center gap-1.5" title="Tốc độ khung hình xử lý AI">
-                      <Gauge className="w-3.5 h-3.5 text-blue-400" />
-                      <span className="text-slate-400 text-[10px] font-bold">FPS:</span>
-                      <span className="font-bold text-white">
-                        {runningSessions[0].fps.toFixed(1)}
-                      </span>
+                <CameraStreamView
+                  key={runningSessions[0].id}
+                  src={cameraStreamUrl(runningSessions[0].id, streamKey)}
+                  replaySrc={cameraReplayUrl(runningSessions[0].id)}
+                  replayDuration={runningSessions[0].replay_duration ?? 0}
+                  replayError={runningSessions[0].replay_error}
+                  label={runningSessions[0].label}
+                  error={runningSessions[0].error}
+                  onRetry={() => setStreamKey((key) => key + 1)}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-4 text-xs font-mono">
+                      <div className="flex items-center gap-1.5" title="Tốc độ khung hình xử lý AI">
+                        <Gauge className="w-3.5 h-3.5 text-blue-400" />
+                        <span className="text-slate-400 text-[10px] font-bold">FPS:</span>
+                        <span className="font-bold text-white">
+                          {runningSessions[0].fps.toFixed(1)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5" title="Tổng số khung hình đã quét">
+                        <Activity className="w-3.5 h-3.5 text-amber-400" />
+                        <span className="text-slate-400 text-[10px] font-bold">FRAME:</span>
+                        <span className="font-bold text-white">
+                          {runningSessions[0].processed_frames.toLocaleString("vi-VN")}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5" title="Số lượng biển số xe nhận diện thành công">
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-slate-400 text-[10px] font-bold">BIỂN SỐ:</span>
+                        <span className="font-bold text-emerald-400 font-mono text-sm">
+                          {runningSessions[0].record_count}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5" title="Thời gian chạy liên tục">
+                        <Video className="w-3.5 h-3.5 text-purple-400" />
+                        <span className="text-slate-400 text-[10px] font-bold">THỜI GIAN:</span>
+                        <span className="font-bold text-white">
+                          {formatDuration(runningSessions[0].elapsed_seconds)}
+                        </span>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-1.5" title="Tổng số khung hình đã quét">
-                      <Activity className="w-3.5 h-3.5 text-amber-400" />
-                      <span className="text-slate-400 text-[10px] font-bold">FRAME:</span>
-                      <span className="font-bold text-white">
-                        {runningSessions[0].processed_frames.toLocaleString("vi-VN")}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5" title="Số lượng biển số xe nhận diện thành công">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-slate-400 text-[10px] font-bold">BIỂN SỐ:</span>
-                      <span className="font-bold text-emerald-400 font-mono text-sm">
-                        {runningSessions[0].record_count}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center gap-1.5" title="Thời gian chạy liên tục">
-                      <Video className="w-3.5 h-3.5 text-purple-400" />
-                      <span className="text-slate-400 text-[10px] font-bold">THỜI GIAN:</span>
-                      <span className="font-bold text-white">
-                        {formatDuration(runningSessions[0].elapsed_seconds)}
+                    {/* Nhãn phụ */}
+                    <div className="flex items-center gap-2 text-[10px] font-mono text-slate-300">
+                      {cameraSettings.save_db && (
+                        <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-800 text-emerald-300 font-semibold">
+                          <Database className="w-3 h-3" /> MySQL
+                        </span>
+                      )}
+                      {cameraSettings.save_video && (
+                        <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-950/80 border border-blue-800 text-blue-300 font-semibold">
+                          <Video className="w-3 h-3" /> Ghi MP4
+                        </span>
+                      )}
+                      <span className="text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
+                        OCR: {cameraSettings.ocr_mode.toUpperCase()} · Stride {cameraSettings.stride}
                       </span>
                     </div>
                   </div>
-
-                  {/* Nhãn phụ */}
-                  <div className="flex items-center gap-2 text-[10px] font-mono text-slate-300">
-                    {cameraSettings.save_db && (
-                      <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-800 text-emerald-300 font-semibold">
-                        <Database className="w-3 h-3" /> MySQL
-                      </span>
-                    )}
-                    {cameraSettings.save_video && (
-                      <span className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-950/80 border border-blue-800 text-blue-300 font-semibold">
-                        <Video className="w-3 h-3" /> Ghi MP4
-                      </span>
-                    )}
-                    <span className="text-slate-400 bg-slate-900 px-2 py-0.5 rounded border border-slate-800">
-                      OCR: {cameraSettings.ocr_mode.toUpperCase()} · Stride {cameraSettings.stride}
-                    </span>
-                  </div>
-                </div>
+                </CameraStreamView>
               </div>
             ) : (
               /* Đa Camera: Mỗi ô hiển thị 1 Camera Riêng Biệt với stream session_id chính xác */
               <div
-                className="grid w-full h-full gap-2.5 p-2 bg-slate-950 auto-rows-fr overflow-hidden"
+                className="absolute inset-0 grid auto-rows-fr gap-2.5 overflow-hidden bg-slate-950 p-2"
                 style={{
                   gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
                   gridTemplateRows:
@@ -761,46 +751,8 @@ export default function CameraPage() {
                     key={camSession.id}
                     className="relative min-h-0 h-full overflow-hidden rounded-xl border border-slate-800 bg-slate-900 flex items-center justify-center group"
                   >
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img
-                      src={cameraStreamUrl(camSession.id, streamKey)}
-                      alt={camSession.label}
-                      className="h-full w-full object-contain select-none"
-                      onError={() =>
-                        setStreamError((prev) => ({
-                          ...prev,
-                          [camSession.id]: true,
-                        }))
-                      }
-                      onLoad={() =>
-                        setStreamError((prev) => ({
-                          ...prev,
-                          [camSession.id]: false,
-                        }))
-                      }
-                    />
-
-                    {streamError[camSession.id] && (
-                      <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/90 text-slate-400 p-4 text-center z-10 select-none">
-                        <AlertTriangle className="w-7 h-7 text-amber-500 mb-1.5" />
-                        <p className="text-xs font-bold text-slate-200">
-                          Chưa nhận được tín hiệu từ {camSession.label}
-                        </p>
-                        <p className="text-[10px] text-slate-400 mt-1 max-w-xs font-mono">
-                          {camSession.error || "Thiết bị đang khởi tạo hoặc đường dẫn stream bị bận."}
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => setStreamKey((k) => k + 1)}
-                          className="mt-2.5 px-3 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg text-[10px] font-semibold border border-slate-700 transition"
-                        >
-                          Thử kết nối lại
-                        </button>
-                      </div>
-                    )}
-
                     {/* Badge Góc Trên Trái: REC & Tên Camera */}
-                    <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded-lg bg-black/75 px-2.5 py-1 text-[11px] font-bold text-white border border-slate-700/80 backdrop-blur-md">
+                    <div className="pointer-events-none absolute left-2 top-2 z-10 flex items-center gap-1.5 rounded-lg bg-black/75 px-2.5 py-1 text-[11px] font-bold text-white border border-slate-700/80 backdrop-blur-md">
                       <span className="h-2 w-2 animate-tech-pulse rounded-full bg-red-500" />
                       <span className="truncate max-w-[140px]">
                         {camSession.label || `Camera ${camSession.source}`}
@@ -811,7 +763,7 @@ export default function CameraPage() {
                     </div>
 
                     {/* Badge Góc Trên Phải: Nguồn & Nút Tắt */}
-                    <div className="absolute right-2 top-2 flex items-center gap-1.5">
+                    <div className="absolute right-2 top-2 z-10 flex items-center gap-1.5">
                       <span className="pointer-events-none rounded-lg bg-black/70 px-2 py-0.5 text-[10px] font-mono text-slate-300 border border-slate-800 backdrop-blur-md">
                         #{camSession.source}
                       </span>
@@ -825,21 +777,31 @@ export default function CameraPage() {
                       </button>
                     </div>
 
-                    {/* Thanh HUD Nhỏ Ở Cạnh Dưới Mỗi Camera */}
-                    <div className="absolute inset-x-2 bottom-2 flex items-center justify-between gap-2 rounded-lg bg-black/80 px-2.5 py-1 text-[10px] text-white backdrop-blur-md border border-slate-800 font-mono">
-                      <span>Frame: {camSession.processed_frames}</span>
-                      <span className="text-emerald-400 font-bold">
-                        Biển số: {camSession.record_count}
-                      </span>
-                      <span>{formatDuration(camSession.elapsed_seconds)}</span>
-                    </div>
+                    <CameraStreamView
+                      src={cameraStreamUrl(camSession.id, streamKey)}
+                      replaySrc={cameraReplayUrl(camSession.id)}
+                      replayDuration={camSession.replay_duration ?? 0}
+                      replayError={camSession.replay_error}
+                      label={camSession.label}
+                      error={camSession.error}
+                      compact
+                      onRetry={() => setStreamKey((key) => key + 1)}
+                    >
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px]">
+                        <span>Frame: {camSession.processed_frames}</span>
+                        <span className="text-emerald-400 font-bold">
+                          Biển số: {camSession.record_count}
+                        </span>
+                        <span>{formatDuration(camSession.elapsed_seconds)}</span>
+                      </div>
+                    </CameraStreamView>
                   </div>
                 ))}
               </div>
             )
           ) : (
             /* Khi chưa bật camera nào */
-            <div className="w-full h-full flex flex-col items-center justify-center p-6 text-center bg-slate-950 text-slate-400 select-none">
+            <div className="absolute inset-0 flex select-none flex-col items-center justify-center bg-slate-950 p-4 text-center text-slate-400 sm:p-6">
               <div className="p-4 rounded-3xl bg-slate-900/80 border border-slate-800 text-slate-500 mb-3">
                 <CameraOff className="w-12 h-12 stroke-[1.5]" />
               </div>
@@ -869,18 +831,18 @@ export default function CameraPage() {
               </div>
             </div>
           )}
-        </div>
+        </section>
 
         {/* CỘT PHẢI (4/12 hoặc 3/12): MÀN HÌNH BIỂN SỐ XE VỪA MỚI QUÉT ĐƯỢC */}
-        <div className="xl:col-span-4 2xl:col-span-3 h-full flex flex-col min-h-0 rounded-2xl border border-border bg-surface shadow-xs overflow-hidden">
+        <div className="grid min-h-0 min-w-0 grid-rows-[auto_minmax(0,1fr)] overflow-hidden rounded-2xl border border-border bg-surface shadow-xs xl:col-span-4 2xl:col-span-3">
           {/* Header Màn hình Biển số */}
-          <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-surface-muted/30 shrink-0">
+          <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-surface-muted/30">
             <div className="flex items-center gap-2">
               <div className="p-1.5 rounded-lg bg-primary-light text-primary border border-primary-border">
                 <ScanLine className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="font-heading font-bold text-xs lg:text-sm text-content-primary">
+                <h3 id="camera-plate-results-heading" className="font-heading font-bold text-xs lg:text-sm text-content-primary">
                   Biển số vừa quét được
                 </h3>
                 <p className="text-[10px] text-content-muted">
@@ -902,9 +864,14 @@ export default function CameraPage() {
           </div>
 
           {/* Danh sách Biển số cuộn bên trong */}
-          <div className="flex-1 overflow-y-auto p-3 space-y-2.5 min-h-0">
+          <div
+            role="region"
+            aria-labelledby="camera-plate-results-heading"
+            tabIndex={0}
+            className="min-h-0 space-y-2.5 overflow-x-hidden overflow-y-scroll overscroll-y-contain p-3 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary"
+          >
             {displayRecords.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center p-6 text-center text-content-muted select-none">
+              <div className="min-h-full flex flex-col items-center justify-center p-6 text-center text-content-muted select-none">
                 <div className="p-3 rounded-2xl bg-surface-muted border border-border text-slate-400 mb-2">
                   <ScanLine className="w-8 h-8 opacity-60" />
                 </div>

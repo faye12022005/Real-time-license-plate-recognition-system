@@ -39,6 +39,8 @@ export interface CameraSession {
   processed_frames: number;
   fps: number;
   record_count: number;
+  replay_duration?: number;
+  replay_error?: string | null;
   output_dir: string;
   records: CameraPlateRecord[];
 }
@@ -323,6 +325,10 @@ export function cameraStreamUrl(sourceOrSessionId?: string, streamKey?: number):
   }
   const query = params.toString();
   return `${CAMERA_BASE}/stream${query ? `?${query}` : ""}`;
+}
+
+export function cameraReplayUrl(sessionId: string): string {
+  return `${CAMERA_BASE}/replay/${encodeURIComponent(sessionId)}/index.m3u8`;
 }
 
 export function mediaUrl(path?: string): string {

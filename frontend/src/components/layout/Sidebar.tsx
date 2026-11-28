@@ -20,8 +20,12 @@ import {
   Sparkles,
   ShieldAlert,
   HardDrive,
+  ClipboardCheck,
+  LogOut,
+  User,
 } from "lucide-react";
 import { apiClient } from "@/lib/api";
+import { useAuth } from "@/context/AuthContext";
 
 const NAV_ITEMS = [
   {
@@ -78,6 +82,8 @@ const SETTINGS_SUB_ITEMS = [
 
 const PARKING_SUB_ITEMS = [
   { id: "parking-events", name: "Ghi nhận xe ra/vào", href: "/parking", icon: ArrowLeftRight },
+  { id: "parking-exceptions", name: "Hàng chờ ngoại lệ", href: "/parking/exceptions", icon: ShieldAlert },
+  { id: "parking-shift", name: "Bàn giao ca", href: "/parking/shift", icon: ClipboardCheck },
   { id: "cameras", name: "Quản lý camera giám sát", href: "/cameras", icon: Camera },
 ];
 
@@ -219,9 +225,14 @@ function SidebarNav() {
   );
 }
 
-export function Sidebar() {
+interface SidebarProps {
+  onLogout?: () => void;
+}
+
+export function Sidebar({ onLogout }: SidebarProps) {
   const [engineStatus, setEngineStatus] = useState<"online" | "offline">("offline");
   const [buildingName, setBuildingName] = useState("Chung cư Sunrise City - Tháp A");
+  const { user } = useAuth();
 
   useEffect(() => {
     let cancelled = false;
@@ -331,15 +342,21 @@ export function Sidebar() {
         {/* User Account Info */}
         <div className="flex items-center justify-between pt-1">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-full bg-slate-200 border border-slate-300 flex items-center justify-center font-bold text-xs text-content-primary">
-              OP
+            <div className="w-8 h-8 rounded-full bg-primary-light border border-primary-border flex items-center justify-center font-bold text-xs text-primary">
+              {user?.full_name?.charAt(0).toUpperCase() || user?.username?.charAt(0).toUpperCase() || "U"}
             </div>
             <div className="leading-tight">
-              <p className="text-xs font-bold text-content-primary">Chỉ huy Vận hành</p>
-              <p className="text-[10px] text-content-muted font-mono">operator@alpr.its</p>
+              <p className="text-xs font-bold text-content-primary">{user?.full_name || user?.username || "User"}</p>
+              <p className="text-[10px] text-content-muted font-mono">{user?.email || "alpr@its"}</p>
             </div>
           </div>
-          <ChevronRight className="w-4 h-4 text-content-muted" />
+          <button
+            onClick={onLogout}
+            className="p-1.5 rounded-lg text-content-muted hover:text-status-error hover:bg-red-50 transition-colors"
+            title="Đăng xuất"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
         </div>
       </div>
     </aside>

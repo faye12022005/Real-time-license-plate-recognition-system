@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 import math
 import uuid
 from collections import defaultdict
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from typing import Any, Optional
 
@@ -456,9 +457,11 @@ def upsert_camera(camera_data: dict[str, Any]) -> dict[str, Any]:
     camera_data["parking_enabled"] = int(bool(camera_data["parking_enabled"]))
     camera_data["created_at"] = (existing or {}).get("created_at") or now
     camera_data["updated_at"] = now
+    camera_data.setdefault("two_way_entry_sign", (existing or {}).get("two_way_entry_sign", "down"))
     fields = [
         "id", "name", "camera_type", "rtsp_url", "location", "resolution",
-        "fps_limit", "is_active", "parking_enabled", "last_heartbeat", "created_at", "updated_at"
+        "fps_limit", "is_active", "parking_enabled", "two_way_entry_sign",
+        "last_heartbeat", "created_at", "updated_at"
     ]
     vals = [camera_data.get(f) for f in fields]
     sql = f"""
@@ -473,6 +476,7 @@ def upsert_camera(camera_data: dict[str, Any]) -> dict[str, Any]:
         `fps_limit` = VALUES(`fps_limit`),
         `is_active` = VALUES(`is_active`),
         `parking_enabled` = VALUES(`parking_enabled`),
+        `two_way_entry_sign` = VALUES(`two_way_entry_sign`),
         `last_heartbeat` = VALUES(`last_heartbeat`),
         `updated_at` = VALUES(`updated_at`)
     """
@@ -586,6 +590,8 @@ def list_parking_sessions(
     ticket_type: Optional[str] = None,
     apartment: Optional[str] = None,
     limit: int = 100,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
 ) -> list[dict[str, Any]]:
     clauses: list[str] = []
     params: list[Any] = []
@@ -601,6 +607,12 @@ def list_parking_sessions(
     if apartment:
         clauses.append("`apartment_number` LIKE %s")
         params.append(f"%{apartment}%")
+    if start_date:
+        clauses.append("`entry_time` >= %s")
+        params.append(start_date)
+    if end_date:
+        clauses.append("`entry_time` <= %s")
+        params.append(end_date)
     where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
     params.append(int(limit))
     with connection() as conn:
@@ -1005,9 +1017,26 @@ def record_camera_parking_event(
             "type": "UNMATCHED_EXIT", "plate_display": record.plate_display, "gate_name": gate_name,
             "message": f"Không ghép được lượt ra của {record.plate_display} với một phiên đang gửi duy nhất.",
         })
+        # Tự động đưa vào hàng chờ ngoại lệ để bảo vệ xử lý thủ công
+        try:
+            create_parking_exception({
+                "exception_type": "EXIT_WITHOUT_ENTRY",
+                "plate_number": record.plate_number,
+                "plate_display": record.plate_display,
+                "direction": "EXIT",
+                "gate_name": gate_name,
+                "camera_id": camera.get("id"),
+                "session_id": None,
+                "original_image_url": crop_url,
+                "created_by": "system_ai",
+                "status": "PENDING",
+            })
+        except Exception:
+            # Không làm gián đoạn luồng ghi nhận sự kiện camera
+            pass
 
 
-def confirm_camera_exit(session_id: str, record_id: str, payment_confirmed: bool) -> dict[str, Any]:
+def confirm_camera_exit(session_id: str, record_id: str, payment_confirmed: bool = False) -> dict[str, Any]:
     existing = get_parking_session(session_id)
     if not existing:
         raise KeyError(session_id)
@@ -1059,3 +1088,467 @@ def dismiss_camera_exit(session_id: str, record_id: str) -> dict[str, Any]:
         session = _parking_session_by_id(cursor, session_id)
     notify_realtime("parking_exit_detected", session)
     return session
+
+
+# ==============================================================================
+# Parking Exception Queue (Xử lý ngoại lệ bãi xe)
+# ==============================================================================
+
+EXCEPTION_TYPES = {
+    "UNREADABLE_PLATE": "Không đọc được biển số",
+    "MULTIPLE_MATCHES": "Nhiều lượt cùng khớp",
+    "EXIT_WITHOUT_ENTRY": "Lượt ra không tìm được lượt vào",
+    "LOST_TICKET": "Mất vé",
+    "PLATE_MISMATCH": "Biển số vào/ra không khớp",
+    "MANUAL_CORRECTION": "Sửa biển có lý do",
+    "DIRECTION_UNKNOWN": "Không xác định được chiều xe",
+}
+
+EXCEPTION_STATUSES = {"PENDING", "RESOLVED", "REJECTED"}
+
+
+def create_parking_exception(data: dict[str, Any]) -> dict[str, Any]:
+    """Tạo một bản ghi ngoại lệ cần bảo vệ xử lý (exception queue)."""
+    data = dict(data)
+    exception_id = data.get("id") or f"EXC-{uuid.uuid4().hex[:12].upper()}"
+    now = datetime.now(timezone.utc).isoformat()
+
+    exc_type = str(data.get("exception_type", "UNREADABLE_PLATE")).upper()
+    if exc_type not in EXCEPTION_TYPES:
+        raise ValueError(f"Loại ngoại lệ không hợp lệ: {exc_type}")
+
+    status = str(data.get("status", "PENDING")).upper()
+    if status not in EXCEPTION_STATUSES:
+        raise ValueError(f"Trạng thái ngoại lệ không hợp lệ: {status}")
+
+    fields = [
+        "id", "exception_type", "plate_number", "plate_display",
+        "corrected_plate_number", "corrected_plate_display", "correction_reason",
+        "direction", "gate_name", "camera_id", "session_id",
+        "original_image_url", "corrected_image_url", "status",
+        "created_by", "resolved_by", "resolved_at", "created_at", "updated_at",
+    ]
+    vals = [
+        exception_id,
+        exc_type,
+        data.get("plate_number", ""),
+        data.get("plate_display", ""),
+        data.get("corrected_plate_number"),
+        data.get("corrected_plate_display"),
+        data.get("correction_reason"),
+        data.get("direction", "EXIT"),
+        data.get("gate_name"),
+        data.get("camera_id"),
+        data.get("session_id"),
+        data.get("original_image_url"),
+        data.get("corrected_image_url"),
+        status,
+        data.get("created_by"),
+        data.get("resolved_by"),
+        data.get("resolved_at"),
+        now,
+        now,
+    ]
+    sql = f"""
+    INSERT INTO `parking_exceptions` ({', '.join(f'`{f}`' for f in fields)})
+    VALUES ({', '.join(['%s'] * len(fields))})
+    ON DUPLICATE KEY UPDATE
+        `exception_type` = VALUES(`exception_type`),
+        `plate_number` = VALUES(`plate_number`),
+        `plate_display` = VALUES(`plate_display`),
+        `corrected_plate_number` = VALUES(`corrected_plate_number`),
+        `corrected_plate_display` = VALUES(`corrected_plate_display`),
+        `correction_reason` = VALUES(`correction_reason`),
+        `direction` = VALUES(`direction`),
+        `gate_name` = VALUES(`gate_name`),
+        `camera_id` = VALUES(`camera_id`),
+        `session_id` = VALUES(`session_id`),
+        `original_image_url` = VALUES(`original_image_url`),
+        `corrected_image_url` = VALUES(`corrected_image_url`),
+        `status` = VALUES(`status`),
+        `updated_at` = VALUES(`updated_at`)
+    """
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(sql, vals)
+    notify_realtime("parking_exception_created", {
+        "exception_id": exception_id,
+        "exception_type": exc_type,
+        "plate_number": data.get("plate_number", ""),
+        "direction": data.get("direction", "EXIT"),
+        "gate_name": data.get("gate_name"),
+        "created_at": now,
+    })
+    notify_realtime("kpis_updated")
+    return {
+        "id": exception_id,
+        "exception_type": exc_type,
+        "status": status,
+        "created_at": now,
+    }
+
+
+def list_parking_exceptions(
+    status: Optional[str] = None,
+    exception_type: Optional[str] = None,
+    gate_name: Optional[str] = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    """Lấy danh sách ngoại lệ bãi xe để bảo vệ xử lý."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    if status and status != "ALL":
+        clauses.append("`status` = %s")
+        params.append(status)
+    if exception_type and exception_type != "ALL":
+        clauses.append("`exception_type` = %s")
+        params.append(exception_type)
+    if gate_name:
+        clauses.append("`gate_name` LIKE %s")
+        params.append(f"%{gate_name}%")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(int(limit))
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                f"SELECT * FROM `parking_exceptions` {where} "
+                "ORDER BY `created_at` DESC LIMIT %s",
+                params,
+            )
+            return [dict(r) for r in cursor.fetchall()]
+
+
+def get_parking_exception(exception_id: str) -> Optional[dict[str, Any]]:
+    """Lấy chi tiết 1 bản ghi ngoại lệ theo ID."""
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT * FROM `parking_exceptions` WHERE `id` = %s", (exception_id,))
+            row = cursor.fetchone()
+            return dict(row) if row else None
+
+
+def resolve_parking_exception(
+    exception_id: str,
+    corrected_plate_number: Optional[str],
+    correction_reason: str,
+    resolved_by: str,
+    status: str = "RESOLVED",
+) -> dict[str, Any]:
+    """Bảo vệ xử lý ngoại lệ: sửa biển số, ghi lý do, người xử lý, thời điểm."""
+    if status not in EXCEPTION_STATUSES:
+        raise ValueError(f"Trạng thái không hợp lệ: {status}")
+
+    now = datetime.now(timezone.utc).isoformat()
+    corrected_display = ""
+    if corrected_plate_number:
+        from src.utils.plate_validator import canonicalize_plate, format_plate
+        corrected_display = format_plate(canonicalize_plate(corrected_plate_number) or corrected_plate_number)
+
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                UPDATE `parking_exceptions`
+                SET `corrected_plate_number` = %s,
+                    `corrected_plate_display` = %s,
+                    `correction_reason` = %s,
+                    `status` = %s,
+                    `resolved_by` = %s,
+                    `resolved_at` = %s,
+                    `updated_at` = %s
+                WHERE `id` = %s
+                """,
+                (
+                    corrected_plate_number,
+                    corrected_display,
+                    correction_reason,
+                    status,
+                    resolved_by,
+                    now,
+                    now,
+                    exception_id,
+                ),
+            )
+            if cursor.rowcount == 0:
+                raise KeyError(f"Không tìm thấy ngoại lệ {exception_id}")
+
+    notify_realtime("parking_exception_resolved", {
+        "exception_id": exception_id,
+        "status": status,
+        "resolved_by": resolved_by,
+        "resolved_at": now,
+    })
+    notify_realtime("kpis_updated")
+    return get_parking_exception(exception_id) or {}
+
+
+def delete_parking_exception(exception_id: str) -> bool:
+    """Xóa một bản ghi ngoại lệ (bảo vệ từ chối / hủy bản ghi)."""
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("DELETE FROM `parking_exceptions` WHERE `id` = %s", (exception_id,))
+            return cursor.rowcount > 0
+
+
+def exception_kpis() -> dict[str, Any]:
+    """Thống kê ngoại lệ theo trạng thái cho dashboard bảo vệ."""
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT `status`, COUNT(*) AS cnt
+                FROM `parking_exceptions`
+                GROUP BY `status`
+                """
+            )
+            rows = cursor.fetchall()
+    result = {"PENDING": 0, "RESOLVED": 0, "REJECTED": 0, "total": 0}
+    for row in rows:
+        result[row["status"]] = int(row["cnt"] or 0)
+        result["total"] += int(row["cnt"] or 0)
+    return result
+
+
+def create_parking_exception_wrapper(data: dict[str, Any]) -> dict[str, Any]:
+    return create_parking_exception(data)
+
+
+def list_parking_exceptions_wrapper(
+    status: Optional[str] = None,
+    exception_type: Optional[str] = None,
+    gate_name: Optional[str] = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    return list_parking_exceptions(status=status, exception_type=exception_type, gate_name=gate_name, limit=limit)
+
+
+def get_parking_exception_wrapper(exception_id: str) -> Optional[dict[str, Any]]:
+    return get_parking_exception(exception_id)
+
+
+def resolve_parking_exception_wrapper(
+    exception_id: str,
+    corrected_plate_number: Optional[str],
+    correction_reason: str,
+    resolved_by: str,
+    status: str = "RESOLVED",
+) -> dict[str, Any]:
+    return resolve_parking_exception(
+        exception_id=exception_id,
+        corrected_plate_number=corrected_plate_number,
+        correction_reason=correction_reason,
+        resolved_by=resolved_by,
+        status=status,
+    )
+
+
+def delete_parking_exception_wrapper(exception_id: str) -> bool:
+    return delete_parking_exception(exception_id)
+
+
+# ==============================================================================
+# BÀN GIAO CA & ĐỐI SOÁT DOANH THU (Shift Handover)
+# ==============================================================================
+
+def _normalize_shift_time(value: Optional[Any], fallback: datetime) -> str:
+    """Chuẩn hóa thời điểm bàn giao về 'YYYY-MM-DD HH:MM:SS' (giờ máy chủ)."""
+    if value in (None, ""):
+        return fallback.strftime("%Y-%m-%d %H:%M:%S")
+    if isinstance(value, datetime):
+        dt = value
+    else:
+        text = str(value).strip().replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            try:
+                dt = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
+            except ValueError as exc:
+                raise ValueError(f"Thời gian không hợp lệ: {value}") from exc
+    if dt.tzinfo is not None:
+        dt = dt.astimezone().replace(tzinfo=None)
+    return dt.strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _shift_window(started_at: Optional[Any], ended_at: Optional[Any]) -> tuple[str, str]:
+    end_dt = datetime.now() if not ended_at else None
+    end_str = _normalize_shift_time(ended_at, end_dt or datetime.now())
+    end_parsed = datetime.strptime(end_str, "%Y-%m-%d %H:%M:%S")
+    start_str = _normalize_shift_time(started_at, end_parsed - timedelta(hours=12))
+    if start_str > end_str:
+        raise ValueError("Thời điểm bắt đầu ca phải trước thời điểm kết thúc ca.")
+    return start_str, end_str
+
+
+def parking_shift_report(
+    started_at: Optional[Any] = None,
+    ended_at: Optional[Any] = None,
+) -> dict[str, Any]:
+    """Tổng hợp số liệu một ca: lượt vào/ra, doanh thu, miễn phí và lượt còn mở."""
+    start_str, end_str = _shift_window(started_at, ended_at)
+
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(`ticket_type` = 'RESIDENT'), 0) AS resident,
+                       COALESCE(SUM(`ticket_type` = 'GUEST'), 0) AS guest
+                FROM `parking_sessions`
+                WHERE `entry_time` BETWEEN %s AND %s
+                """,
+                (start_str, end_str),
+            )
+            entry_row = cursor.fetchone() or {}
+
+            cursor.execute(
+                """
+                SELECT COALESCE(`entry_gate_name`, '—') AS gate_name, COUNT(*) AS cnt
+                FROM `parking_sessions`
+                WHERE `entry_time` BETWEEN %s AND %s
+                GROUP BY COALESCE(`entry_gate_name`, '—')
+                ORDER BY cnt DESC
+                """,
+                (start_str, end_str),
+            )
+            entry_gates = [{"gate_name": r["gate_name"], "count": int(r["cnt"] or 0)} for r in cursor.fetchall()]
+
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS cnt,
+                       COALESCE(SUM(`ticket_type` = 'RESIDENT'), 0) AS resident,
+                       COALESCE(SUM(`ticket_type` = 'GUEST'), 0) AS guest,
+                       COALESCE(SUM(CASE WHEN `payment_status` = 'PAID' THEN `parking_fee` ELSE 0 END), 0) AS paid_vnd,
+                       COALESCE(SUM(`payment_status` = 'PAID'), 0) AS paid_count,
+                       COALESCE(SUM(`payment_status` = 'FREE_RESIDENT'), 0) AS free_resident_count,
+                       COALESCE(SUM(CASE WHEN `ticket_type` = 'GUEST' AND `payment_status` <> 'PAID' THEN 1 ELSE 0 END), 0) AS unpaid_count,
+                       COALESCE(SUM(`is_plate_matched` = 0), 0) AS plate_mismatch_count
+                FROM `parking_sessions`
+                WHERE `status` = 'COMPLETED' AND `exit_time` BETWEEN %s AND %s
+                """,
+                (start_str, end_str),
+            )
+            exit_row = cursor.fetchone() or {}
+
+            cursor.execute(
+                """
+                SELECT COALESCE(`exit_gate_name`, '—') AS gate_name, COUNT(*) AS cnt
+                FROM `parking_sessions`
+                WHERE `status` = 'COMPLETED' AND `exit_time` BETWEEN %s AND %s
+                GROUP BY COALESCE(`exit_gate_name`, '—')
+                ORDER BY cnt DESC
+                """,
+                (start_str, end_str),
+            )
+            exit_gates = [{"gate_name": r["gate_name"], "count": int(r["cnt"] or 0)} for r in cursor.fetchall()]
+
+            cursor.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(`status` = 'PENDING'), 0) AS pending,
+                       COALESCE(SUM(`status` = 'RESOLVED'), 0) AS resolved,
+                       COALESCE(SUM(`status` = 'REJECTED'), 0) AS rejected
+                FROM `parking_exceptions`
+                """,
+            )
+            exception_row = cursor.fetchone() or {}
+
+    open_sessions = list_parking_sessions(status="PARKED", limit=200)
+
+    return {
+        "window": {"started_at": start_str, "ended_at": end_str},
+        "entries": {
+            "count": int(entry_row.get("cnt") or 0),
+            "resident": int(entry_row.get("resident") or 0),
+            "guest": int(entry_row.get("guest") or 0),
+            "by_gate": entry_gates,
+        },
+        "exits": {
+            "count": int(exit_row.get("cnt") or 0),
+            "resident": int(exit_row.get("resident") or 0),
+            "guest": int(exit_row.get("guest") or 0),
+            "by_gate": exit_gates,
+        },
+        "revenue": {
+            "paid_vnd": int(exit_row.get("paid_vnd") or 0),
+            "paid_count": int(exit_row.get("paid_count") or 0),
+            "free_resident_count": int(exit_row.get("free_resident_count") or 0),
+            "unpaid_count": int(exit_row.get("unpaid_count") or 0),
+            "plate_mismatch_count": int(exit_row.get("plate_mismatch_count") or 0),
+        },
+        "open_sessions": open_sessions,
+        "open_count": len(open_sessions),
+        "exceptions": {
+            "total": int(exception_row.get("total") or 0),
+            "pending": int(exception_row.get("pending") or 0),
+            "resolved": int(exception_row.get("resolved") or 0),
+            "rejected": int(exception_row.get("rejected") or 0),
+        },
+    }
+
+
+def create_shift_handover(data: dict[str, Any]) -> dict[str, Any]:
+    """Chốt số liệu ca và lưu bản bàn giao để hai ca đối soát cùng một bộ số."""
+    shift_name = str(data.get("shift_name") or "Ca trực").strip() or "Ca trực"
+    started_at, ended_at = _shift_window(data.get("started_at"), data.get("ended_at"))
+    report = parking_shift_report(started_at, ended_at)
+
+    shift_id = data.get("id") or f"SHIFT-{uuid.uuid4().hex[:12].upper()}"
+    now = datetime.now(timezone.utc).isoformat()
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO `parking_shift_handovers`
+                    (`id`, `shift_name`, `started_at`, `ended_at`, `opened_by`,
+                     `closed_by`, `totals_json`, `notes`, `created_at`)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    shift_id,
+                    shift_name[:64],
+                    started_at,
+                    ended_at,
+                    data.get("opened_by"),
+                    data.get("closed_by"),
+                    json.dumps(report, ensure_ascii=False),
+                    data.get("notes"),
+                    now,
+                ),
+            )
+    notify_realtime("shift_handover_created", {
+        "shift_id": shift_id,
+        "shift_name": shift_name,
+        "started_at": started_at,
+        "ended_at": ended_at,
+        "closed_by": data.get("closed_by"),
+    })
+    return get_shift_handover(shift_id) or {}
+
+
+def _decode_shift_row(row: dict[str, Any]) -> dict[str, Any]:
+    result = dict(row)
+    raw = result.pop("totals_json", None)
+    try:
+        result["report"] = json.loads(raw) if raw else {}
+    except (TypeError, ValueError):
+        result["report"] = {}
+    return result
+
+
+def list_shift_handovers(limit: int = 50) -> list[dict[str, Any]]:
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                "SELECT * FROM `parking_shift_handovers` ORDER BY `ended_at` DESC LIMIT %s",
+                (int(limit),),
+            )
+            return [_decode_shift_row(row) for row in cursor.fetchall()]
+
+
+def get_shift_handover(shift_id: str) -> Optional[dict[str, Any]]:
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SELECT * FROM `parking_shift_handovers` WHERE `id` = %s", (shift_id,))
+            row = cursor.fetchone()
+            return _decode_shift_row(row) if row else None

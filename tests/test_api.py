@@ -2,27 +2,60 @@
 
 import io
 import sys
+import uuid
 from pathlib import Path
 
 # Add project root to sys.path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+import pytest
 from fastapi.testclient import TestClient
+from src.auth.jwt import create_access_token
 from api.app import create_app
-from src.database.connection import init_db
+from src.database.connection import init_db, connection
 from src.database.repository import insert_plate, insert_video_job
 
-app = create_app()
-client = TestClient(app)
 
-
-def setup_module():
-    """Ensure clean database for testing."""
+@pytest.fixture(scope="module")
+def client():
+    """Authenticated test client."""
     init_db()
+    # Create test admin user
+    user_id = f"USR-TEST-{uuid.uuid4().hex[:8]}"
+    with connection() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO `users` (id, username, email, full_name, password_hash, role, is_active, created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON DUPLICATE KEY UPDATE id=id
+                """,
+                (
+                    user_id,
+                    "testadmin",
+                    "test@example.com",
+                    "Test Admin",
+                    "$2b$12$test.hash.for.dev.only",
+                    "ADMIN",
+                    1,
+                    "2026-01-01T00:00:00",
+                    "2026-01-01T00:00:00",
+                ),
+            )
+            conn.commit()
+
+    token = create_access_token(
+        data={"sub": user_id, "username": "testadmin", "role": "ADMIN"}
+    )
+
+    app = create_app()
+    c = TestClient(app)
+    c.headers.update({"Authorization": f"Bearer {token}"})
+    return c
 
 
-def test_health_check():
+def test_health_check(client):
     # Test root endpoint
     res_root = client.get("/")
     assert res_root.status_code == 200
@@ -34,7 +67,7 @@ def test_health_check():
     assert res_health.json()["status"] == "healthy"
 
 
-def test_analytics_kpis():
+def test_analytics_kpis(client):
     response = client.get("/api/v1/analytics/kpis")
     assert response.status_code == 200
     data = response.json()
@@ -44,7 +77,7 @@ def test_analytics_kpis():
     assert "avg_accuracy_pct" in data
 
 
-def test_video_upload_and_job_lifecycle():
+def test_video_upload_and_job_lifecycle(client):
     # 1. Upload mock mp4 file
     fake_video_content = b"fake-mp4-video-header-and-bytes-for-testing"
     files = {"file": ("test_traffic_hang_xanh.mp4", io.BytesIO(fake_video_content), "video/mp4")}
@@ -69,7 +102,7 @@ def test_video_upload_and_job_lifecycle():
     assert job["filename"] == "test_traffic_hang_xanh.mp4"
 
 
-def test_plates_records_and_trace():
+def test_plates_records_and_trace(client):
     # Insert test plate records
     test_plate_1 = {
         "id": "plate-test-001",
@@ -154,7 +187,7 @@ def test_plates_records_and_trace():
     assert sim_data["plate"]["plate_number"] != ""
 
 
-def test_settings_and_tariffs():
+def test_settings_and_tariffs(client):
     """Test settings persistence, tariff-driven fee calculation, and storage endpoints."""
     import copy
     import datetime
@@ -211,13 +244,3 @@ def test_settings_and_tariffs():
         assert "connected" in db_res.json()
     finally:
         save_settings(original)
-
-
-if __name__ == "__main__":
-    setup_module()
-    test_health_check()
-    test_analytics_kpis()
-    test_video_upload_and_job_lifecycle()
-    test_plates_records_and_trace()
-    test_settings_and_tariffs()
-    print("[SUCCESS] All API endpoint tests passed flawlessly!")

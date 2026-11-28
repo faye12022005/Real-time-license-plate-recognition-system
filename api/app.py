@@ -13,7 +13,9 @@ from src.database.connection import init_db
 from src.utils.video_transcoder import ensure_h264_dll
 from api.realtime import realtime_manager
 from api.routes.analytics import router as analytics_router
+from api.routes.auth import router as auth_router
 from api.routes.camera import router as camera_router
+from api.routes.payment import router as payment_router
 from api.routes.parking import router as parking_router
 from api.routes.plates import router as plates_router
 from api.routes.settings import router as settings_router
@@ -158,6 +160,7 @@ def create_app() -> FastAPI:
     app.mount("/static/videos", StaticFiles(directory=str(settings.SAMPLES_DIR)), name="videos")
 
     # Register routers
+    app.include_router(auth_router, prefix="/api/v1")
     app.include_router(camera_router)
     app.include_router(videos_router)
     app.include_router(parking_router, prefix="/api/v1")
@@ -165,6 +168,7 @@ def create_app() -> FastAPI:
     app.include_router(analytics_router, prefix="/api/v1")
     app.include_router(settings_router, prefix="/api/v1")
     app.include_router(training_router, prefix="/api/v1")
+    app.include_router(payment_router, prefix="/api/v1")
 
     # Also map parking/plates/analytics/settings to root so clients without /api/v1 prefix still work seamlessly
     app.include_router(parking_router, include_in_schema=False)

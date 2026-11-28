@@ -12,6 +12,7 @@ from typing import Any, Iterator, Optional
 import cv2
 import numpy as np
 
+from api.camera_replay import CameraReplay, REPLAY_FPS
 from api.parking_lane import find_parking_lane, register_lane_observations
 from api.realtime import realtime_manager
 from api.serializers import record_payload
@@ -58,6 +59,7 @@ class CameraSession:
         self.finished_at: float | None = None
         self.result: Optional[ProcessingResult] = None
         self._parking_lane: dict | None = None
+        self.replay = CameraReplay()
 
         self.latest_jpeg: bytes | None = None
         self.frame_version = 0
@@ -122,7 +124,7 @@ class CameraSession:
                 stop_event=self._stop_event,
                 frame_callback=self._on_frame,
                 record_callback=self._on_records,
-                stream_max_fps=self.options.stream_max_fps,
+                stream_max_fps=max(REPLAY_FPS, self.options.stream_max_fps),
             )
             with self._condition:
                 self.result = result
@@ -136,6 +138,8 @@ class CameraSession:
                 self.error = str(exc)
                 self.finished_at = time.time()
                 self._condition.notify_all()
+        finally:
+            self.replay.close()
 
     def _on_records(self, records: list[PlateRecord]) -> None:
         new_records = []
@@ -165,6 +169,7 @@ class CameraSession:
             })
 
     def _on_frame(self, frame: np.ndarray) -> None:
+        self.replay.submit(frame)
         now = time.monotonic()
         with self._condition:
             self.processed_frames += 1
@@ -256,6 +261,8 @@ class CameraSession:
             "processed_frames": processed_frames,
             "fps": round(fps, 2),
             "record_count": record_count,
+            "replay_duration": self.replay.duration,
+            "replay_error": self.replay.error,
             "output_dir": str(self.output_dir),
             "records": self.records(),
         }

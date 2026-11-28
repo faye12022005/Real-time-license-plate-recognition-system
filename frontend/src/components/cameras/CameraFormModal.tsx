@@ -31,6 +31,7 @@ const EMPTY_FORM: CameraInput = {
   fps_limit: 25,
   is_active: 1,
   parking_enabled: false,
+  two_way_entry_sign: "down",
 };
 
 const RESOLUTIONS = ["640x480", "1280x720", "1920x1080", "2560x1440", "3840x2160"];
@@ -68,6 +69,7 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
         fps_limit: camera.fps_limit,
         is_active: camera.is_active,
         parking_enabled: Boolean(camera.parking_enabled),
+        two_way_entry_sign: camera.two_way_entry_sign || "down",
       });
     } else {
       setForm(EMPTY_FORM);
@@ -128,6 +130,7 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
       fps_limit: Math.round(form.fps_limit),
       is_active: form.is_active,
       parking_enabled: form.parking_enabled,
+      two_way_entry_sign: form.two_way_entry_sign || "down",
     };
 
     try {
@@ -234,7 +237,6 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
                     onClick={() => setForm((current) => ({
                       ...current,
                       camera_type: type.value,
-                      parking_enabled: type.value === "TWO_WAY" ? false : current.parking_enabled,
                     }))}
                     className={`text-left p-3 rounded-xl border transition-all disabled:opacity-60 ${
                       selected
@@ -258,6 +260,33 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
               })}
             </div>
           </div>
+
+          {/* Two-way entry direction */}
+          {form.camera_type === "TWO_WAY" && (
+            <div>
+              <label className={LABEL_CLASS} htmlFor="camera-entry-sign">
+                Hướng xe vào theo quỹ đạo
+              </label>
+              <select
+                id="camera-entry-sign"
+                value={form.two_way_entry_sign || "down"}
+                onChange={(event) =>
+                  update("two_way_entry_sign", event.target.value as CameraInput["two_way_entry_sign"])
+                }
+                disabled={saving}
+                className={INPUT_CLASS}
+              >
+                <option value="down">Đi xuống khung hình (mặc định)</option>
+                <option value="up">Đi lên khung hình</option>
+                <option value="left">Đi sang trái</option>
+                <option value="right">Đi sang phải</option>
+              </select>
+              <p className="text-[10px] text-content-muted mt-1.5 leading-relaxed">
+                Xe đi ngược hướng này được ghi nhận là lượt ra. Xe dừng hoặc quay đầu không đủ
+                quãng đường sẽ được chuyển vào hàng chờ ngoại lệ thay vì đoán chiều.
+              </p>
+            </div>
+          )}
 
           {/* RTSP URL */}
           <div>
@@ -351,7 +380,7 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
               <input
                 type="checkbox"
                 checked={Boolean(form.parking_enabled)}
-                disabled={saving || form.camera_type === "TWO_WAY"}
+                disabled={saving}
                 onChange={(event) => update("parking_enabled", event.target.checked)}
                 className="mt-0.5 h-4 w-4 accent-primary"
               />
@@ -359,7 +388,7 @@ export function CameraFormModal({ open, camera, onClose, onSave }: CameraFormMod
                 <span className="block font-bold text-content-primary">Ghi nhận xe vào/ra bằng AI</span>
                 <span className="mt-0.5 block text-[11px] text-content-muted">
                   {form.camera_type === "TWO_WAY"
-                    ? "Chọn một chiều làn để ghi nhận phiên gửi xe."
+                    ? "Tự xác định chiều xe theo quỹ đạo và hướng xe vào đã chọn."
                     : "Tự lưu ảnh và video AI cho lượt xe từ lần bật camera tiếp theo."}
                 </span>
               </span>

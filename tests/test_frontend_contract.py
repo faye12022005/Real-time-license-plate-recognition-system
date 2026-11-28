@@ -40,6 +40,38 @@ def context(monkeypatch, tmp_path):
     monkeypatch.setattr(settings_store, "BACKUP_DIR", tmp_path / "backups")
     monkeypatch.setattr(camera_connector, "PARKING_DIR", settings.PARKING_DIR)
 
+    # Create test admin user and token
+    from src.auth.jwt import create_access_token
+    user_id = f"USR-TEST-{uuid.uuid4().hex[:8]}"
+    conn = db._connect(None)
+    try:
+        with conn.cursor() as cursor:
+            cursor.execute(f"USE `{database}`")
+            cursor.execute(
+                """
+                INSERT INTO `users` (id, username, email, full_name, password_hash, role, is_active, created_at, updated_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                """,
+                (
+                    user_id,
+                    "testadmin",
+                    "test@example.com",
+                    "Test Admin",
+                    "$2b$12$test.hash.for.dev.only",
+                    "ADMIN",
+                    1,
+                    "2026-01-01T00:00:00",
+                    "2026-01-01T00:00:00",
+                ),
+            )
+            conn.commit()
+    finally:
+        conn.close()
+
+    token = create_access_token(
+        data={"sub": user_id, "username": "testadmin", "role": "ADMIN"}
+    )
+
     # Drive the worker synchronously: integration tests never run YOLO or race deletion.
     manager = manager_module.VideoJobManager.__new__(manager_module.VideoJobManager)
     manager._lock = threading.Lock()
@@ -49,6 +81,7 @@ def context(monkeypatch, tmp_path):
         monkeypatch.setattr(module, "video_manager", manager)
     try:
         with TestClient(create_app()) as client:
+            client.headers.update({"Authorization": f"Bearer {token}"})
             yield client, manager
     finally:
         conn = db._connect(None)
@@ -144,9 +177,11 @@ def test_live_lanes_link_exact_parking_events_and_ai_evidence(context, monkeypat
     assert client.post(cameras, json={
         "name": "Duplicate", "rtsp_url": "00", "parking_enabled": True,
     }).status_code == 409
-    assert client.post(cameras, json={
-        "name": "Both", "rtsp_url": "2", "camera_type": "TWO_WAY", "parking_enabled": True,
-    }).status_code == 422
+    two_way = client.post(cameras, json={
+        "name": "Both", "rtsp_url": "3", "camera_type": "TWO_WAY", "parking_enabled": True,
+    })
+    assert two_way.status_code == 200, two_way.text
+    assert two_way.json()["two_way_entry_sign"] == "down"
 
     observations = []
     now = datetime.now(timezone.utc)

@@ -24,6 +24,7 @@ from src.core.ocr import RapidOCR
 from src.database.repository import (
     check_in_vehicle,
     check_out_vehicle,
+    create_parking_exception,
     get_camera,
     notify_realtime,
 )
@@ -140,6 +141,40 @@ class CameraConnector:
             crop_url = snap_url
 
         return snap_url, crop_url
+
+    def _create_unreadable_exception(
+        self,
+        frame: np.ndarray,
+        prefix: str,
+        direction: str,
+        gate_name: str,
+        camera_id: str,
+        reason: str,
+    ) -> None:
+        """Đưa lượt xe không đọc được biển vào hàng chờ ngoại lệ kèm ảnh bằng chứng."""
+        try:
+            snap_url, _ = self._save_snapshot_and_crop(
+                frame=frame,
+                cropped_roi=None,
+                prefix=prefix,
+                plate_str="UNKNOWN",
+                evidence_mode="full",
+            )
+            create_parking_exception({
+                "exception_type": "UNREADABLE_PLATE",
+                "plate_number": "",
+                "plate_display": "Không đọc được",
+                "direction": direction,
+                "gate_name": gate_name,
+                "camera_id": camera_id,
+                "original_image_url": snap_url,
+                "created_by": "system_ai",
+                "status": "PENDING",
+                "correction_reason": reason,
+            })
+        except Exception:
+            # Không để lỗi tạo ngoại lệ che khuất lỗi nhận diện gốc.
+            pass
 
     def _recognize_plate(
         self,
@@ -296,12 +331,23 @@ class CameraConnector:
             min_confidence = 0.8
         evidence_mode = str(ai_settings.get("evidence_mode", "both"))
 
-        plate_str, confidence, cropped_roi = self._recognize_plate(
-            frame=frame,
-            fallback_plate=fallback_plate,
-            min_confidence=min_confidence,
-            direction_label="lúc vào",
-        )
+        try:
+            plate_str, confidence, cropped_roi = self._recognize_plate(
+                frame=frame,
+                fallback_plate=fallback_plate,
+                min_confidence=min_confidence,
+                direction_label="lúc vào",
+            )
+        except ValueError as exc:
+            self._create_unreadable_exception(
+                frame=frame,
+                prefix="ENTRY",
+                direction="ENTRY",
+                gate_name=gate_name,
+                camera_id=camera_id,
+                reason=str(exc),
+            )
+            raise
 
         # Save evidence image(s) to disk
         snap_url, crop_url = self._save_snapshot_and_crop(
@@ -376,12 +422,23 @@ class CameraConnector:
             min_confidence = 0.8
         evidence_mode = str(ai_settings.get("evidence_mode", "both"))
 
-        plate_str, confidence, cropped_roi = self._recognize_plate(
-            frame=frame,
-            fallback_plate=fallback_plate,
-            min_confidence=min_confidence,
-            direction_label="lúc ra",
-        )
+        try:
+            plate_str, confidence, cropped_roi = self._recognize_plate(
+                frame=frame,
+                fallback_plate=fallback_plate,
+                min_confidence=min_confidence,
+                direction_label="lúc ra",
+            )
+        except ValueError as exc:
+            self._create_unreadable_exception(
+                frame=frame,
+                prefix="EXIT",
+                direction="EXIT",
+                gate_name=gate_name,
+                camera_id=camera_id,
+                reason=str(exc),
+            )
+            raise
 
         snap_url, crop_url = self._save_snapshot_and_crop(
             frame=frame,

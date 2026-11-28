@@ -1,11 +1,12 @@
 """FastAPI router for Apartment Parking Lot Management & Camera Integration."""
 
+import csv
 import datetime
 import io
 from pathlib import Path
 from typing import List, Optional
 import cv2  # type: ignore
-from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
 from fastapi.responses import StreamingResponse
 import numpy as np  # type: ignore
 try:
@@ -19,17 +20,29 @@ from pydantic import BaseModel, Field
 from api.camera_recordings import get_camera_recording
 from api.parking_lane import parking_source_key
 from config.settings import PARKING_DIR
+from src.auth.dependencies import get_current_user, get_optional_user, require_guard_or_admin, require_admin
 from src.database.repository import (
     confirm_camera_exit,
+    create_parking_exception_wrapper,
+    create_shift_handover,
     delete_camera,
+    delete_parking_exception_wrapper,
     delete_resident_vehicle,
     dismiss_camera_exit,
+    exception_kpis,
     get_camera,
     get_parking_dashboard_stats,
     get_parking_session,
+    get_parking_exception_wrapper,
+    get_shift_handover,
     list_cameras,
+    list_parking_exceptions_wrapper,
     list_parking_sessions,
     list_residents,
+    list_shift_handovers,
+    notify_realtime,
+    parking_shift_report,
+    resolve_parking_exception_wrapper,
     upsert_camera,
     upsert_resident_vehicle,
 )
@@ -57,6 +70,11 @@ class CameraCreateUpdate(BaseModel):
     fps_limit: int = Field(25, description="Giới hạn FPS xử lý", examples=[25])
     is_active: int = Field(1, description="1: Kích hoạt, 0: Tạm dừng", examples=[1])
     parking_enabled: Optional[bool] = None
+    two_way_entry_sign: str = Field(
+        "down",
+        description="Camera hai chiều: hướng xe vào (up | down | left | right). Xe đi ngược lại là lượt ra.",
+        examples=["down"],
+    )
 
 
 class ResidentVehicleCreate(BaseModel):
@@ -103,21 +121,27 @@ class ConfirmCameraExitPayload(BaseModel):
 def get_all_cameras(
     camera_type: Optional[str] = Query(None, description="Lọc theo loại: ENTRY | EXIT"),
     is_active: Optional[int] = Query(None, description="Lọc theo trạng thái kích hoạt"),
+    current_user=Depends(get_current_user),
 ):
     """Lấy danh sách tất cả camera làn xe trong chung cư."""
     return list_cameras(camera_type=camera_type, is_active=is_active)
 
 
 @router.post("/cameras")
-def create_or_update_camera(payload: CameraCreateUpdate):
+def create_or_update_camera(
+    payload: CameraCreateUpdate,
+    current_user=Depends(require_guard_or_admin),
+):
     """Thêm mới hoặc cập nhật thông tin Camera / Luồng RTSP."""
     camera = payload.model_dump()
     if camera["parking_enabled"] is None and payload.id:
         camera["parking_enabled"] = bool((get_camera(payload.id) or {}).get("parking_enabled"))
     if camera["parking_enabled"]:
         source = parking_source_key(payload.rtsp_url)
-        if payload.camera_type not in {"ENTRY", "EXIT"} or not is_camera_source(source):
-            raise HTTPException(status_code=422, detail="Chọn một làn vào hoặc ra và cung cấp luồng camera hợp lệ.")
+        if payload.camera_type not in {"ENTRY", "EXIT", "TWO_WAY"} or not is_camera_source(source):
+            raise HTTPException(status_code=422, detail="Chọn làn vào, làn ra hoặc camera hai chiều và cung cấp luồng camera hợp lệ.")
+        if payload.two_way_entry_sign not in {"up", "down", "left", "right"}:
+            raise HTTPException(status_code=422, detail="Hướng xe vào phải là up, down, left hoặc right.")
         if any(
             existing["id"] != payload.id and parking_source_key(existing["rtsp_url"]) == source
             for existing in list_cameras(parking_enabled=True)
@@ -128,7 +152,10 @@ def create_or_update_camera(payload: CameraCreateUpdate):
 
 
 @router.delete("/cameras/{camera_id}")
-def remove_camera(camera_id: str):
+def remove_camera(
+    camera_id: str,
+    current_user=Depends(require_guard_or_admin),
+):
     """Xóa cấu hình camera."""
     success = delete_camera(camera_id)
     if not success:
@@ -137,7 +164,10 @@ def remove_camera(camera_id: str):
 
 
 @router.post("/cameras/{camera_id}/test")
-def test_camera(camera_id: str):
+def test_camera(
+    camera_id: str,
+    current_user=Depends(require_guard_or_admin),
+):
     """Kiểm tra tín hiệu kết nối thực tế tới Camera IP / RTSP / Webcam."""
     camera = get_camera(camera_id)
     if not camera:
@@ -154,7 +184,10 @@ def test_camera(camera_id: str):
 
 
 @router.get("/cameras/{camera_id}/snapshot")
-def get_camera_snapshot(camera_id: str):
+def get_camera_snapshot(
+    camera_id: str,
+    current_user=Depends(get_current_user),
+):
     """Chụp 1 khung hình JPEG trực tiếp từ Camera để xem trước trên giao diện."""
     camera = get_camera(camera_id)
     if not camera:
@@ -187,19 +220,26 @@ def get_residents(
     q: Optional[str] = Query(None, description="Tìm theo biển số, họ tên chủ xe, hoặc căn hộ"),
     apartment: Optional[str] = Query(None, description="Lọc theo căn hộ (VD: A12.05)"),
     status: Optional[str] = Query(None, description="ACTIVE | EXPIRED | LOCKED"),
+    current_user=Depends(get_current_user),
 ):
     """Danh sách biển số xe cư dân đăng ký vé tháng tại chung cư."""
     return list_residents(q=q, apartment=apartment, status=status)
 
 
 @router.post("/residents")
-def register_resident_vehicle(payload: ResidentVehicleCreate):
+def register_resident_vehicle(
+    payload: ResidentVehicleCreate,
+    current_user=Depends(require_guard_or_admin),
+):
     """Đăng ký mới hoặc gia hạn vé xe cư dân cho căn hộ."""
     return upsert_resident_vehicle(payload.model_dump())
 
 
 @router.delete("/residents/{resident_id}")
-def unregister_resident_vehicle(resident_id: str):
+def unregister_resident_vehicle(
+    resident_id: str,
+    current_user=Depends(require_guard_or_admin),
+):
     """Xóa thông tin đăng ký xe của cư dân."""
     success = delete_resident_vehicle(resident_id)
     if not success:
@@ -265,7 +305,7 @@ def _build_resident_workbook(rows: list[dict]) -> "openpyxl.Workbook":
 
 
 @router.get("/residents/template")
-def download_resident_template():
+def download_resident_template(current_user=Depends(get_current_user)):
     """Tải file Excel mẫu để nhập danh sách xe cư dân."""
     wb = _build_resident_workbook([RESIDENT_TEMPLATE_SAMPLE])
     buf = io.BytesIO()
@@ -279,7 +319,7 @@ def download_resident_template():
 
 
 @router.get("/residents/export")
-def export_residents():
+def export_residents(current_user=Depends(require_guard_or_admin)):
     """Xuất toàn bộ danh sách xe cư dân ra file Excel."""
     rows = list_residents()
     data = []
@@ -297,7 +337,10 @@ def export_residents():
 
 
 @router.post("/residents/import")
-async def import_residents(file: UploadFile = File(...)):
+async def import_residents(
+    file: UploadFile = File(...),
+    current_user=Depends(require_guard_or_admin),
+):
     """Nhập danh sách xe cư dân từ file Excel (.xlsx)."""
     if openpyxl is None:
         raise HTTPException(status_code=500, detail="Thiếu thư viện openpyxl trên server")
@@ -373,7 +416,7 @@ async def import_residents(file: UploadFile = File(...)):
 # ==============================================================================
 
 @router.get("/stats")
-def get_parking_stats():
+def get_parking_stats(current_user=Depends(get_current_user)):
     """Lấy thống kê bãi xe chung cư: xe đang đỗ, lượt vào/ra hôm nay, doanh thu."""
     return get_parking_dashboard_stats()
 
@@ -385,6 +428,7 @@ def get_parking_sessions(
     ticket_type: Optional[str] = Query(None, description="RESIDENT | GUEST"),
     apartment: Optional[str] = Query(None, description="Lọc theo căn hộ"),
     limit: int = Query(100, ge=1, le=500),
+    current_user=Depends(get_current_user),
 ):
     """Tra cứu lịch sử xe vào/ra và các xe đang gửi trong bãi."""
     return list_parking_sessions(
@@ -397,7 +441,10 @@ def get_parking_sessions(
 
 
 @router.get("/sessions/{session_id}")
-def get_parking_session_detail(session_id: str):
+def get_parking_session_detail(
+    session_id: str,
+    current_user=Depends(get_current_user),
+):
     """Xem chi tiết 1 phiên gửi xe kèm ảnh chụp lúc vào và ảnh chụp lúc ra."""
     session = get_parking_session(session_id)
     if not session:
@@ -410,29 +457,40 @@ def get_parking_session_detail(session_id: str):
 
 
 @router.post("/sessions/{session_id}/confirm-exit")
-def confirm_exit_from_camera(session_id: str, payload: ConfirmCameraExitPayload):
+def confirm_exit_from_camera(
+    session_id: str,
+    payload: ConfirmCameraExitPayload,
+    current_user=Depends(require_guard_or_admin),
+):
     try:
         confirm_camera_exit(session_id, payload.record_id, payload.payment_confirmed)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return get_parking_session_detail(session_id)
+    return get_parking_session_detail(session_id, current_user)
 
 
 @router.post("/sessions/{session_id}/dismiss-exit")
-def dismiss_exit_from_camera(session_id: str, payload: ConfirmCameraExitPayload):
+def dismiss_exit_from_camera(
+    session_id: str,
+    payload: ConfirmCameraExitPayload,
+    current_user=Depends(require_guard_or_admin),
+):
     try:
         dismiss_camera_exit(session_id, payload.record_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail="Không tìm thấy phiên gửi xe") from exc
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    return get_parking_session_detail(session_id)
+    return get_parking_session_detail(session_id, current_user)
 
 
 @router.post("/check-in")
-def check_in_by_trigger(payload: CheckInPayload):
+def check_in_by_trigger(
+    payload: CheckInPayload,
+    current_user=Depends(require_guard_or_admin),
+):
     """Ghi nhận xe đi vào bãi qua tín hiệu trigger / kết nối camera.
 
     Hệ thống chụp 1 tấm ảnh từ camera làn vào, nhận dạng biển số,
@@ -463,6 +521,7 @@ async def check_in_by_image_upload(
     vehicle_type: str = Form("car"),
     notes: Optional[str] = Form(None),
     file: UploadFile = File(...),
+    current_user=Depends(require_guard_or_admin),
 ):
     """Chụp / Tải lên 1 tấm ảnh xe vào từ camera hoặc thiết bị di động."""
     contents = await file.read()
@@ -523,6 +582,7 @@ async def check_out_by_image_upload(
     session_id: Optional[str] = Form(None),
     notes: Optional[str] = Form(None),
     file: UploadFile = File(...),
+    current_user=Depends(require_guard_or_admin),
 ):
     """Chụp / Tải lên 1 tấm ảnh xe ra từ camera để hoàn tất thanh toán và rời bãi."""
     contents = await file.read()
@@ -553,7 +613,223 @@ async def check_out_by_image_upload(
 
 
 @router.get("/database/status")
-def get_database_connection_status():
+def get_database_connection_status(current_user=Depends(require_admin)):
     """Kiểm tra trạng thái kết nối trực tiếp tới SQL Server / MySQL trong src và thống kê số lượng dữ liệu các bảng."""
     from src.database.connection import check_db_status
     return check_db_status()
+
+
+# ==============================================================================
+# 4. PARKING EXCEPTION QUEUE (Hàng chờ xử lý ngoại lệ bảo vệ)
+# ==============================================================================
+
+class ParkingExceptionCreate(BaseModel):
+    exception_type: str = Field(
+        "UNREADABLE_PLATE",
+        description="Loại ngoại lệ: UNREADABLE_PLATE | MULTIPLE_MATCHES | EXIT_WITHOUT_ENTRY | LOST_TICKET | PLATE_MISMATCH | MANUAL_CORRECTION",
+        examples=["EXIT_WITHOUT_ENTRY"],
+    )
+    plate_number: str = Field(..., description="Biển số gốc phát hiện", examples=["51F12345"])
+    plate_display: str = Field(..., description="Biển số hiển thị gốc", examples=["51F-123.45"])
+    direction: str = Field("EXIT", description="ENTRY hoặc EXIT", examples=["EXIT"])
+    gate_name: Optional[str] = Field(None, description="Tên cổng / làn xe", examples=["Cổng Ra Làn 1"])
+    camera_id: Optional[str] = Field(None, description="Mã camera phát hiện", examples=["CAM-OUT-01"])
+    session_id: Optional[str] = Field(None, description="Mã phiên gửi xe liên kết (nếu có)", examples=["PARK-20260101-XXXX"])
+    original_image_url: Optional[str] = Field(None, description="URL ảnh bằng chứng gốc", examples=["/static/parking/2026-01-01/EXIT_51F12345_xxx_full.jpg"])
+
+
+class ParkingExceptionResolve(BaseModel):
+    corrected_plate_number: Optional[str] = Field(None, description="Biển số đã sửa (nếu sai)", examples=["51F12346"])
+    correction_reason: str = Field(..., description="Lý do bảo vệ xử lý", examples=["Biển số bị che phần đuôi, sửa từ ghi lại video"])
+    resolved_by: str = Field(..., description="Tên bảo vệ xử lý", examples=["Nguyễn Văn A"])
+    status: str = Field("RESOLVED", description="RESOLVED hoặc REJECTED", examples=["RESOLVED"])
+
+
+@router.get("/exceptions", summary="Danh sách ngoại lệ bãi xe cần bảo vệ xử lý")
+def get_parking_exceptions(
+    status: Optional[str] = Query(None, description="Lọc theo trạng thái: PENDING | RESOLVED | REJECTED | ALL"),
+    exception_type: Optional[str] = Query(None, description="Lọc theo loại ngoại lệ"),
+    gate_name: Optional[str] = Query(None, description="Lọc theo tên cổng"),
+    limit: int = Query(100, ge=1, le=500, description="Số bản ghi tối đa"),
+    current_user=Depends(get_current_user),
+):
+    """Lấy hàng chờ ngoại lệ: biển đọc sai, lượt ra không tìm lượt vào, mất vé, sai biển, v.v."""
+    return list_parking_exceptions_wrapper(
+        status=status,
+        exception_type=exception_type,
+        gate_name=gate_name,
+        limit=limit,
+    )
+
+
+@router.post("/exceptions", summary="Tạo bản ghi ngoại lệ mới (tự động từ AI hoặc thủ công)")
+def create_parking_exception(
+    payload: ParkingExceptionCreate,
+    current_user=Depends(require_guard_or_admin),
+):
+    """AI hoặc bảo vệ tạo bản ghi ngoại lệ cần xem xét duyệt."""
+    try:
+        return create_parking_exception_wrapper(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/exceptions/stats", summary="Thống kê ngoại lệ theo trạng thái cho dashboard")
+def get_exception_stats(current_user=Depends(get_current_user)):
+    """Số lượng ngoại lệ đang chờ, đã xử lý, đã từ chối, tổng cộng."""
+    return exception_kpis()
+
+
+@router.get("/exceptions/{exception_id}", summary="Chi tiết 1 bản ghi ngoại lệ")
+def get_parking_exception_detail(
+    exception_id: str,
+    current_user=Depends(get_current_user),
+):
+    exc = get_parking_exception_wrapper(exception_id)
+    if not exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi ngoại lệ")
+    return exc
+
+
+@router.put("/exceptions/{exception_id}/resolve", summary="Bảo vệ xử lý và giải quyết ngoại lệ")
+def resolve_parking_exception(
+    exception_id: str,
+    payload: ParkingExceptionResolve,
+    current_user=Depends(require_guard_or_admin),
+):
+    """Bảo vệ sửa biển số, ghi lý do, xác nhận đã xử lý hoặc từ chối bản ghi."""
+    try:
+        return resolve_parking_exception_wrapper(
+            exception_id=exception_id,
+            corrected_plate_number=payload.corrected_plate_number,
+            correction_reason=payload.correction_reason,
+            resolved_by=payload.resolved_by,
+            status=payload.status,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.delete("/exceptions/{exception_id}", summary="Xóa / từ chối một bản ghi ngoại lệ")
+def delete_parking_exception(
+    exception_id: str,
+    current_user=Depends(require_guard_or_admin),
+):
+    success = delete_parking_exception_wrapper(exception_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi ngoại lệ để xóa")
+    notify_realtime("parking_exception_deleted", {"exception_id": exception_id})
+    notify_realtime("kpis_updated")
+    return {"status": "success", "deleted": True, "exception_id": exception_id}
+
+
+# ==============================================================================
+# 5. BÀN GIAO CA & ĐỐI SOÁT DOANH THU (Shift Handover)
+# ==============================================================================
+
+class ShiftHandoverCreate(BaseModel):
+    shift_name: str = Field("Ca trực", description="Tên ca, ví dụ: Ca sáng 06:00-14:00", examples=["Ca sáng"])
+    started_at: Optional[str] = Field(None, description="Bắt đầu ca (YYYY-MM-DD HH:MM:SS hoặc ISO)", examples=["2026-11-28 06:00:00"])
+    ended_at: Optional[str] = Field(None, description="Kết thúc ca (mặc định: hiện tại)", examples=["2026-11-28 14:00:00"])
+    opened_by: Optional[str] = Field(None, description="Người mở ca", examples=["Bảo vệ A"])
+    closed_by: str = Field(..., description="Người bàn giao / chốt ca", examples=["Bảo vệ B"])
+    notes: Optional[str] = Field(None, description="Ghi chú chênh lệch, sự cố trong ca")
+
+
+@router.get("/shifts/report", summary="Báo cáo đối soát một ca: lượt vào/ra, doanh thu, miễn phí")
+def get_shift_report(
+    started_at: Optional[str] = Query(None, description="Bắt đầu ca (mặc định: 12 giờ trước)"),
+    ended_at: Optional[str] = Query(None, description="Kết thúc ca (mặc định: hiện tại)"),
+    current_user=Depends(get_current_user),
+):
+    try:
+        return parking_shift_report(started_at, ended_at)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/shifts/report/export", summary="Xuất CSV báo cáo ca để bàn giao")
+def export_shift_report(
+    started_at: Optional[str] = Query(None),
+    ended_at: Optional[str] = Query(None),
+    current_user=Depends(get_current_user),
+):
+    try:
+        report = parking_shift_report(started_at, ended_at)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    window = report["window"]
+    writer.writerow(["BÁO CÁO BÀN GIAO CA BÃI XE"])
+    writer.writerow(["Từ", window["started_at"], "Đến", window["ended_at"]])
+    writer.writerow([])
+    writer.writerow(["Chỉ số", "Giá trị"])
+    writer.writerow(["Lượt vào", report["entries"]["count"]])
+    writer.writerow(["  - Cư dân", report["entries"]["resident"]])
+    writer.writerow(["  - Khách", report["entries"]["guest"]])
+    writer.writerow(["Lượt ra", report["exits"]["count"]])
+    writer.writerow(["  - Cư dân", report["exits"]["resident"]])
+    writer.writerow(["  - Khách", report["exits"]["guest"]])
+    writer.writerow(["Xe còn trong bãi", report["open_count"]])
+    writer.writerow(["Doanh thu đã thu (VNĐ)", report["revenue"]["paid_vnd"]])
+    writer.writerow(["Số lượt đã thu", report["revenue"]["paid_count"]])
+    writer.writerow(["Lượt cư dân miễn phí", report["revenue"]["free_resident_count"]])
+    writer.writerow(["Lượt khách chưa thu", report["revenue"]["unpaid_count"]])
+    writer.writerow(["Lượt lệch biển vào/ra", report["revenue"]["plate_mismatch_count"]])
+    writer.writerow(["Ngoại lệ đang chờ", report["exceptions"]["pending"]])
+    writer.writerow([])
+    writer.writerow(["Cổng vào", "Số lượt"])
+    for gate in report["entries"]["by_gate"]:
+        writer.writerow([gate["gate_name"], gate["count"]])
+    writer.writerow([])
+    writer.writerow(["Cổng ra", "Số lượt"])
+    for gate in report["exits"]["by_gate"]:
+        writer.writerow([gate["gate_name"], gate["count"]])
+    writer.writerow([])
+    writer.writerow(["Xe còn mở", "Biển số", "Giờ vào", "Loại vé", "Cổng vào"])
+    for session in report["open_sessions"]:
+        writer.writerow([
+            session["id"], session["plate_display"], session["entry_time"],
+            session["ticket_type"], session.get("entry_gate_name") or "",
+        ])
+
+    filename = f"shift_report_{window['started_at'][:10]}_{window['ended_at'][:10]}.csv"
+    return Response(
+        content="\ufeff" + buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/shifts/handover", summary="Chốt số liệu và lưu biên bản bàn giao ca")
+def create_shift(
+    payload: ShiftHandoverCreate,
+    current_user=Depends(require_guard_or_admin),
+):
+    try:
+        return create_shift_handover(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+
+@router.get("/shifts", summary="Lịch sử bàn giao ca")
+def get_shifts(
+    limit: int = Query(50, ge=1, le=200),
+    current_user=Depends(get_current_user),
+):
+    return list_shift_handovers(limit=limit)
+
+
+@router.get("/shifts/{shift_id}", summary="Chi tiết một biên bản bàn giao ca")
+def get_shift(
+    shift_id: str,
+    current_user=Depends(get_current_user),
+):
+    shift = get_shift_handover(shift_id)
+    if not shift:
+        raise HTTPException(status_code=404, detail="Không tìm thấy biên bản bàn giao ca")
+    return shift

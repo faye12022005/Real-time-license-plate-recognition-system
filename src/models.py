@@ -116,6 +116,9 @@ class PlateRecord:
     votes: int = 0
     source: str = ""
     processed_video_url: Optional[str] = None
+    # Quỹ đạo biển số trong khung hình (pixel) để suy ra chiều xe ở cổng hai chiều.
+    motion_dx: float = 0.0
+    motion_dy: float = 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -139,6 +142,8 @@ class PlateRecord:
             "processed_video_url": self.processed_video_url,
             "votes": int(self.votes),
             "source": self.source,
+            "motion_dx": round(float(self.motion_dx), 2),
+            "motion_dy": round(float(self.motion_dy), 2),
         }
 
 

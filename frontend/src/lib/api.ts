@@ -18,6 +18,16 @@ import {
   StorageUsage,
   CleanupResult,
   DatabaseStatus,
+  ParkingException,
+  ParkingExceptionStats,
+  ParkingExceptionCreate,
+  ParkingExceptionResolve,
+  ExceptionStatus,
+  ExceptionType,
+  ShiftReport,
+  ShiftHandover,
+  ShiftHandoverCreate,
+  User,
 } from "@/types";
 
 import { API_BASE_URL } from "@/lib/endpoints";
@@ -62,13 +72,32 @@ export const apiClient = axios.create({
   },
 });
 
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null) {
+  authToken = token;
+  if (typeof window !== "undefined") {
+    if (token) {
+      localStorage.setItem("alpr_access_token", token);
+    } else {
+      localStorage.removeItem("alpr_access_token");
+    }
+  }
+}
+
+export function getAuthToken(): string | null {
+  if (authToken) return authToken;
+  if (typeof window !== "undefined") {
+    return localStorage.getItem("alpr_access_token");
+  }
+  return null;
+}
+
 // Interceptor: Gửi Bearer JWT nếu có
 apiClient.interceptors.request.use((config) => {
-  if (typeof window !== "undefined") {
-    const token = localStorage.getItem("access_token");
-    if (token) {
-      config.headers.Authorization = `Bearer ${token}`;
-    }
+  const token = getAuthToken();
+  if (token) {
+    config.headers.Authorization = `Bearer ${token}`;
   }
   return config;
 });
@@ -547,6 +576,105 @@ export const alprApi = {
     return res.data;
   },
 
+  // 30. Lấy danh sách ngoại lệ bãi xe (exception queue)
+  getParkingExceptions: async (params?: {
+    status?: ExceptionStatus | "ALL";
+    exception_type?: ExceptionType | "ALL";
+    gate_name?: string;
+    limit?: number;
+  }): Promise<ParkingException[]> => {
+    try {
+      const res = await apiClient.get<ParkingException[]>("/parking/exceptions", { params });
+      return sanitizeArray<ParkingException>(res.data);
+    } catch (err) {
+      return failOrEmpty<ParkingException[]>(err, []);
+    }
+  },
+
+  // 31. Tạo bản ghi ngoại lệ mới
+  createParkingException: async (payload: ParkingExceptionCreate): Promise<ParkingException> => {
+    const res = await apiClient.post<ParkingException>("/parking/exceptions", payload);
+    return res.data;
+  },
+
+  // 32. Lấy chi tiết 1 ngoại lệ
+  getParkingExceptionById: async (exceptionId: string): Promise<ParkingException | undefined> => {
+    try {
+      const res = await apiClient.get<ParkingException>(
+        `/parking/exceptions/${encodeURIComponent(exceptionId)}`,
+      );
+      return res.data;
+    } catch (err: any) {
+      if (err.response?.status === 404) return undefined;
+      throw new Error(err.response?.data?.detail || err.message || "Lỗi khi lấy chi tiết ngoại lệ");
+    }
+  },
+
+  // 33. Bảo vệ xử lý / giải quyết ngoại lệ
+  resolveParkingException: async (
+    exceptionId: string,
+    payload: ParkingExceptionResolve,
+  ): Promise<ParkingException> => {
+    const res = await apiClient.put<ParkingException>(
+      `/parking/exceptions/${encodeURIComponent(exceptionId)}/resolve`,
+      payload,
+    );
+    return res.data;
+  },
+
+  // 34. Xóa / từ chối một ngoại lệ
+  deleteParkingException: async (exceptionId: string): Promise<{ success: boolean }> => {
+    const res = await apiClient.delete<{ status: string; deleted: boolean }>(
+      `/parking/exceptions/${encodeURIComponent(exceptionId)}`,
+    );
+    return { success: res.data?.deleted ?? true };
+  },
+
+  // 35. Thống kê ngoại lệ theo trạng thái
+  getParkingExceptionStats: async (): Promise<ParkingExceptionStats> => {
+    try {
+      const res = await apiClient.get<ParkingExceptionStats>("/parking/exceptions/stats");
+      return res.data;
+    } catch (err) {
+      return failOrEmpty<ParkingExceptionStats>(err, {
+        PENDING: 0, RESOLVED: 0, REJECTED: 0, total: 0,
+      });
+    }
+  },
+
+  // 36. Báo cáo đối soát ca (lượt vào/ra, doanh thu, miễn phí, xe còn mở)
+  getShiftReport: async (startedAt?: string, endedAt?: string): Promise<ShiftReport> => {
+    const res = await apiClient.get<ShiftReport>("/parking/shifts/report", {
+      params: { started_at: startedAt, ended_at: endedAt },
+    });
+    return res.data;
+  },
+
+  // 37. Xuất CSV báo cáo ca để bàn giao
+  exportShiftReport: async (startedAt?: string, endedAt?: string): Promise<Blob> => {
+    const res = await apiClient.get("/parking/shifts/report/export", {
+      params: { started_at: startedAt, ended_at: endedAt },
+      responseType: "blob",
+    });
+    return res.data as Blob;
+  },
+
+  // 38. Chốt số liệu và lưu biên bản bàn giao ca
+  createShiftHandover: async (payload: ShiftHandoverCreate): Promise<ShiftHandover> => {
+    const res = await apiClient.post<ShiftHandover>("/parking/shifts/handover", payload);
+    return res.data;
+  },
+
+  // 39. Lịch sử bàn giao ca
+  getShiftHandovers: async (limit = 50): Promise<ShiftHandover[]> => {
+    try {
+      const res = await apiClient.get<ShiftHandover[]>("/parking/shifts", { params: { limit } });
+      return sanitizeArray<ShiftHandover>(res.data);
+    } catch (err) {
+      return failOrEmpty<ShiftHandover[]>(err, []);
+    }
+  },
+
   // 30. Tải file backup .sql của database
   downloadDatabaseBackup: async (): Promise<Blob> => {
     try {
@@ -571,4 +699,24 @@ export const alprApi = {
       throw new Error(message);
     }
   },
+
+  // 31. Đăng nhập lấy JWT
+  login: async (payload: { username: string; password: string }): Promise<{ access_token: string; token_type: string; expires_in: number }> => {
+    const form = new FormData();
+    form.append("username", payload.username);
+    form.append("password", payload.password);
+    const res = await apiClient.post("/auth/login", form, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    return res.data;
+  },
+
+  // 32. Lấy thông tin user hiện tại
+  getMe: async (): Promise<User> => {
+    const res = await apiClient.get("/auth/me");
+    return res.data;
+  },
+
+  // 33. Xóa token (logout)
+  clearAuthToken: () => setAuthToken(null),
 };
