@@ -18,7 +18,7 @@ from typing import Iterable, Optional
 import numpy as np
 
 from config.settings import CHAR_CONFIDENCE, OCR_ALPHABET
-from src.core.detector import YoloDetector
+from src.core.detector import YoloDetector, resolve_device
 from src.models import Detection, OCRResult
 from src.utils.image_processing import prepare_ocr_variants
 from src.utils.logger import get_logger
@@ -142,12 +142,14 @@ class CharDetectorOCR:
         confidence: float = CHAR_CONFIDENCE,
         imgsz: int = 640,
         device: Optional[str] = None,
+        half: Optional[bool] = None,
     ) -> None:
         self.detector = YoloDetector(
             model_path=model_path,
             confidence=confidence,
             imgsz=imgsz,
             device=device,
+            half=half,
         )
 
     def read(self, image: np.ndarray) -> OCRResult:
@@ -257,16 +259,20 @@ class PlateOCR:
         self,
         char_model_path: Optional[str | Path] = None,
         mode: str = "hybrid",
-        gpu: bool = False,
+        gpu: Optional[bool] = None,
         char_confidence: float = CHAR_CONFIDENCE,
         imgsz: int = 640,
         device: Optional[str] = None,
+        half: Optional[bool] = None,
     ) -> None:
         from config import settings
         char_model_path = char_model_path or settings.CHAR_MODEL_PATH
         self.mode = mode
         self.char_ocr: Optional[CharDetectorOCR] = None
         self.easy_ocr: Optional[EasyOCRReader] = None
+        resolved_device = resolve_device(device)
+        if gpu is None:
+            gpu = resolved_device.startswith("cuda")
 
         if mode not in {"hybrid", "easyocr", "char"}:
             raise ValueError("OCR mode must be one of: hybrid, easyocr, char")
@@ -276,7 +282,8 @@ class PlateOCR:
                 model_path=char_model_path,
                 confidence=char_confidence,
                 imgsz=imgsz,
-                device=device,
+                device=resolved_device,
+                half=half,
             )
 
         if mode in {"hybrid", "easyocr"}:

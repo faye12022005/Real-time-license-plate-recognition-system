@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
+
 from src.database.repository import PlateRepository
 from src.models import PlateRecord, VideoJob
 
@@ -59,3 +61,21 @@ def test_repository_persists_and_queries(mysql_database) -> None:
     assert kpis["total_plates_detected"] == 1
     assert kpis["unique_plates_count"] == 1
     assert kpis["avg_accuracy_pct"] == 90.0
+
+
+def test_repository_skips_recent_duplicate_records(mysql_database) -> None:
+    repository = PlateRepository(mysql_database)
+    repository.save_job(make_job())
+    first = make_record("rec-1")
+    duplicate = make_record("rec-2")
+    repository.save_records([first])
+    repository.save_records([duplicate])
+
+    assert len(repository.list_records(query="51F")) == 1
+
+    base = datetime.fromisoformat(first.timestamp)
+    later = make_record("rec-3")
+    later.timestamp = (base + timedelta(seconds=601)).astimezone(timezone.utc).isoformat()
+    repository.save_records([later])
+
+    assert len(repository.list_records(query="51F")) == 2

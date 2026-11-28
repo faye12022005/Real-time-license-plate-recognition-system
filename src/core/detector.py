@@ -14,6 +14,25 @@ from src.utils.logger import get_logger
 LOGGER = get_logger(__name__)
 
 
+def resolve_device(device: Optional[str]) -> str:
+    """Resolve ``auto`` to the best available torch device."""
+    requested = (device or "auto").strip()
+    if requested.lower() not in {"", "auto"}:
+        return requested
+
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            return "cuda:0"
+        mps = getattr(torch.backends, "mps", None)
+        if mps is not None and mps.is_available():
+            return "mps"
+    except Exception:  # noqa: BLE001 - torch is optional at import time
+        pass
+    return "cpu"
+
+
 class YoloDetector:
     """Thin wrapper around an Ultralytics YOLO detection model."""
 
@@ -24,6 +43,7 @@ class YoloDetector:
         iou: float = 0.5,
         imgsz: int = 640,
         device: Optional[str] = None,
+        half: Optional[bool] = None,
         **kwargs,
     ) -> None:
         if "conf_thresh" in kwargs:
@@ -48,9 +68,19 @@ class YoloDetector:
         self.confidence = float(confidence)
         self.iou = float(iou)
         self.imgsz = int(imgsz)
-        self.device = device
+        self.device = resolve_device(device)
+        self.half = self.device.startswith("cuda") if half is None else bool(half)
+        if self.half and not self.device.startswith("cuda"):
+            self.half = False
         self.model = YOLO(str(self.model_path))
         self.names = self._resolve_names()
+        LOGGER.info(
+            "Loaded %s on %s (imgsz=%d, half=%s)",
+            self.model_path.name,
+            self.device,
+            self.imgsz,
+            self.half,
+        )
 
     def _resolve_names(self) -> dict[int, str]:
         names = getattr(self.model, "names", {}) or {}
@@ -68,15 +98,22 @@ class YoloDetector:
         if image is None or image.size == 0:
             return []
 
-        results = self.model.predict(
-            source=image,
-            conf=self.confidence if confidence is None else float(confidence),
-            iou=self.iou,
-            imgsz=self.imgsz,
-            device=self.device,
-            classes=list(classes) if classes is not None else None,
-            verbose=False,
-        )
+        predict_kwargs = {
+            "source": image,
+            "conf": self.confidence if confidence is None else float(confidence),
+            "iou": self.iou,
+            "imgsz": self.imgsz,
+            "device": self.device,
+            "classes": list(classes) if classes is not None else None,
+            "verbose": False,
+        }
+        if self.half:
+            try:
+                results = self.model.predict(quantize=16, **predict_kwargs)
+            except (TypeError, ValueError):
+                results = self.model.predict(half=True, **predict_kwargs)
+        else:
+            results = self.model.predict(**predict_kwargs)
         if not results:
             return []
 

@@ -22,6 +22,7 @@ from src.core.detector import (
     PlateDetector,
     VehicleDetector,
     map_vehicle_type,
+    resolve_device,
     select_vehicle_for_plate,
 )
 from src.core.ocr import PlateOCR
@@ -159,12 +160,15 @@ class ALPRPipeline:
         vehicle_model_path: Optional[str | Path] = settings.VEHICLE_MODEL_PATH,
         char_model_path: str | Path = settings.CHAR_MODEL_PATH,
         ocr_mode: str = "hybrid",
-        gpu: bool = False,
+        gpu: Optional[bool] = None,
         plate_confidence: float = settings.PLATE_CONFIDENCE,
         vehicle_confidence: float = settings.VEHICLE_CONFIDENCE,
         char_confidence: float = settings.CHAR_CONFIDENCE,
         imgsz: int = settings.IMAGE_SIZE,
+        ocr_imgsz: Optional[int] = None,
         device: Optional[str] = None,
+        half: Optional[bool] = settings.DETECTOR_HALF,
+        enable_vehicle_detector: Optional[bool] = None,
         stride: int = settings.FRAME_STRIDE,
         ocr_interval: int = settings.OCR_FRAME_INTERVAL,
         min_votes: int = settings.MIN_PLATE_VOTES,
@@ -175,23 +179,42 @@ class ALPRPipeline:
         track_max_age: int = settings.TRACK_MAX_AGE,
         save_crops: bool = settings.SAVE_CROPS,
     ) -> None:
+        resolved_device = resolve_device(device)
+        ocr_imgsz = int(ocr_imgsz or settings.OCR_IMAGE_SIZE)
+        vehicle_enabled = (
+            settings.ENABLE_VEHICLE_DETECTOR
+            if enable_vehicle_detector is None
+            else bool(enable_vehicle_detector)
+        )
+        LOGGER.info(
+            "Pipeline device=%s imgsz=%d ocr_imgsz=%d half=%s",
+            resolved_device,
+            imgsz,
+            ocr_imgsz,
+            half,
+        )
+
         self.plate_detector = PlateDetector(
             model_path=plate_model_path,
             confidence=plate_confidence,
             iou=settings.IOU_THRESHOLD,
             imgsz=imgsz,
-            device=device,
+            device=resolved_device,
+            half=half,
         )
 
         self.vehicle_detector: Optional[VehicleDetector] = None
-        if vehicle_model_path is not None and Path(vehicle_model_path).exists():
+        if not vehicle_enabled:
+            LOGGER.info("Vehicle detector disabled by configuration.")
+        elif vehicle_model_path is not None and Path(vehicle_model_path).exists():
             try:
                 self.vehicle_detector = VehicleDetector(
                     model_path=vehicle_model_path,
                     confidence=vehicle_confidence,
                     iou=settings.IOU_THRESHOLD,
                     imgsz=imgsz,
-                    device=device,
+                    device=resolved_device,
+                    half=half,
                 )
             except Exception as exc:  # noqa: BLE001 - vehicle model is optional
                 LOGGER.warning("Vehicle detector disabled: %s", exc)
@@ -203,8 +226,9 @@ class ALPRPipeline:
             mode=ocr_mode,
             gpu=gpu,
             char_confidence=char_confidence,
-            imgsz=imgsz,
-            device=device,
+            imgsz=ocr_imgsz,
+            device=resolved_device,
+            half=half,
         )
         self.tracker = IoUTracker(iou_threshold=track_iou, max_age=track_max_age)
         self.stride = max(1, int(stride))
@@ -1051,7 +1075,7 @@ class ALPRPipeline:
             )
 
             total_votes = sum(member["votes"] for member in members)
-            first_pts_ms = cluster["first_pts_ms"]
+            record_pts_ms = cluster["last_pts_ms"]
             confidence_score = representative["confidence"]
             quality = representative["quality"]
 
@@ -1070,7 +1094,7 @@ class ALPRPipeline:
                 if written:
                     crop_reference = str(crop_path)
 
-            first_seconds = first_pts_ms / 1000.0
+            record_seconds = record_pts_ms / 1000.0
             records.append(
                 PlateRecord(
                     id=f"rec-{uuid.uuid4().hex[:12]}",
@@ -1085,8 +1109,8 @@ class ALPRPipeline:
                     confidence_score=confidence_score,
                     quality_score=quality,
                     crop_image_url=crop_reference,
-                    pts_ms=first_pts_ms,
-                    video_time_str=format_seconds(first_seconds),
+                    pts_ms=record_pts_ms,
+                    video_time_str=format_seconds(record_seconds),
                     timestamp=datetime.now(timezone.utc).isoformat(),
                     video_url="",
                     votes=total_votes,

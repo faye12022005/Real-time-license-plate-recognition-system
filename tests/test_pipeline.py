@@ -37,6 +37,7 @@ def make_pipeline() -> ALPRPipeline:
     pipeline = ALPRPipeline.__new__(ALPRPipeline)
     pipeline.min_votes = 2
     pipeline.high_confidence_accept = 0.75
+    pipeline.ocr_interval = 1
     pipeline.save_crops = False
     return pipeline
 
