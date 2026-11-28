@@ -78,3 +78,11 @@
 - **Payment Processing**: `POST /payment/pay` xử lý thanh toán theo phiên, tự động mở barie khi thanh toán thành công. Service layer mock sẵn sàng tích hợp VNPay/MoMo/POS/RFID.
 - **Reconciliation**: `POST /payment/reconcile` đối soát doanh thu kỳ, phát hiện chênh lệch session vs transaction.
 - **Kiểm thử**: toàn bộ suite **72 passed, 1 skipped** (kể cả 6 test payment/barrier mới); schema migration tự động khi init DB.
+
+### Đã hoàn thiện trong đợt P2-3 (Kiểm thử UI - Playwright)
+
+- **Playwright config** (`frontend/playwright.config.ts`): baseURL `http://localhost:3000`, webServer chạy `npm run dev`, Chromium project.
+- **Login tests**: hiển thị form, lỗi sai mật khẩu, đăng nhập thành công chuyển hướng `/parking`.
+- **Protected routes tests**: truy cập `/parking`, `/parking/exceptions`, `/parking/shift` khi chưa đăng nhập → chuyển về `/login?redirect=...`.
+- **Authenticated pages tests**: sau khi login truy cập thành công `/parking/exceptions` (hàng chờ ngoại lệ), `/parking/shift` (bàn giao ca), `/cameras` (quản lý camera), `/residents` (xe cư dân), đăng xuất chuyển về login.
+- **Toàn bộ 11 test Playwright passed**, backend & frontend build pass, `tsc --noEmit` pass.

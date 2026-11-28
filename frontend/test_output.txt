@@ -1,0 +1,34 @@
+
+Running 1 test using 1 worker
+
+✔ normalizes REST origin and derives matching WebSocket endpoint (213.1521ms)
+✔ custom WS origin has exactly one slash and preserves explicit endpoint (86.5674ms)
+✔ accepts a backend origin without the REST prefix (35.0251ms)
+[1/1] [chromium] › tests\login.spec.ts:22:3 › Login Page › should login with valid credentials and redirect to /parking
+  1) [chromium] › tests\login.spec.ts:22:3 › Login Page › should login with valid credentials and redirect to /parking 
+
+    Test timeout of 30000ms exceeded.
+
+    Error: page.fill: Test timeout of 30000ms exceeded.
+    Call log:
+      - waiting for locator('input[id="username"]')
+
+
+      21 |
+      22 |   test('should login with valid credentials and redirect to /parking', async ({ page }) => {
+    > 23 |     await page.fill('input[id="username"]', 'admin');
+         |                ^
+      24 |     await page.fill('input[id="password"]', 'admin123');
+      25 |     await page.click('button[type="submit"]');
+      26 |     await expect(page).toHaveURL(/\/parking/, { timeout: 10000 });
+        at D:\Khanh\Python\Real-time-license-plate-recognition-system\frontend\tests\login.spec.ts:23:16
+
+    attachment #1: screenshot (image/png) ──────────────────────────────────────────────────────────
+    test-results\login-Login-Page-should-lo-f55a8-als-and-redirect-to-parking-chromium\test-failed-1.png
+    ────────────────────────────────────────────────────────────────────────────────────────────────
+
+    Error Context: test-results\login-Login-Page-should-lo-f55a8-als-and-redirect-to-parking-chromium\error-context.md
+
+
+  1 failed
+    [chromium] › tests\login.spec.ts:22:3 › Login Page › should login with valid credentials and redirect to /parking 

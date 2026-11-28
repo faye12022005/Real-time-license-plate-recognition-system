@@ -16,6 +16,7 @@ class User(BaseModel):
     username: str
     email: Optional[str] = None
     full_name: Optional[str] = None
+    password_hash: Optional[str] = None
     role: str
     is_active: int = 1
     last_login_at: Optional[str] = None

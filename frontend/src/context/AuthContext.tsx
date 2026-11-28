@@ -42,6 +42,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const login = useCallback(async (username: string, password: string) => {
     const resp = await alprApi.login({ username, password });
     const newToken = resp.access_token;
+    setAuthToken(newToken); // Set token immediately for subsequent API calls
     const newUser = await alprApi.getMe();
     localStorage.setItem(TOKEN_KEY, newToken);
     localStorage.setItem(USER_KEY, JSON.stringify(newUser));

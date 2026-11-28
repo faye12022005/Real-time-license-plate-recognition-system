@@ -318,9 +318,10 @@ def test_reconcile_payments(context):
             plate_number=plate,
         )))
 
-    # Đối soát - dùng khoảng ngày rộng hơn
-    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    start = (datetime.now(timezone.utc).replace(day=1)).strftime("%Y-%m-%d")  # First day of month
+    # Đối soát - dùng khoảng ngày rộng hơn (local time matches DB storage)
+    from datetime import datetime
+    today = datetime.now().strftime("%Y-%m-%d")
+    start = datetime.now().replace(day=1).strftime("%Y-%m-%d")  # First day of month
     
     resp = context.post("/api/v1/payment/reconcile", json={
         "start_date": start,
