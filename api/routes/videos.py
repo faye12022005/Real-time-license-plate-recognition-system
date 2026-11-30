@@ -38,9 +38,17 @@ UPLOAD_CHUNK_BYTES = 1024 * 1024
 @router.post("/upload")
 def upload_video(
     file: UploadFile = File(...),
-    save_db: bool = Query(default=True),
+    save_db: bool = Query(default=False),
+    ocr_mode: str = Query(default=settings.VIDEO_DEFAULT_OCR_MODE),
+    stride: int = Query(default=settings.VIDEO_DEFAULT_STRIDE, ge=1, le=30),
+    min_votes: int = Query(default=settings.MIN_PLATE_VOTES, ge=1, le=20),
 ) -> dict:
     """Persist an uploaded video and queue it for AI processing."""
+    if ocr_mode not in {"hybrid", "easyocr", "char"}:
+        raise HTTPException(
+            status_code=400,
+            detail="ocr_mode must be one of: hybrid, easyocr, char",
+        )
     settings.ensure_directories()
     filename = Path(file.filename or "upload.mp4").name
     suffix = Path(filename).suffix.lower()
@@ -83,7 +91,12 @@ def upload_video(
     job = video_manager.submit(
         target,
         filename=filename,
-        options=VideoUploadOptions(save_db=save_db),
+        options=VideoUploadOptions(
+            save_db=save_db,
+            ocr_mode=ocr_mode,
+            stride=stride,
+            min_votes=min_votes,
+        ),
     )
     return {
         "job_id": job["id"],

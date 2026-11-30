@@ -66,6 +66,8 @@ SCHEMA = (
         PRIMARY KEY (`id`),
         INDEX `idx_plate_records_plate` (`plate_number`),
         INDEX `idx_plate_records_job` (`job_id`),
+        INDEX `idx_plate_records_job_plate_time`
+            (`job_id`, `plate_number`, `timestamp`),
         CONSTRAINT `fk_plate_records_job`
             FOREIGN KEY (`job_id`) REFERENCES `jobs` (`id`)
             ON DELETE CASCADE
@@ -469,6 +471,25 @@ def init_db(database: Optional[str] = None) -> None:
                 except _import_pymysql().err.OperationalError as exc:
                     if exc.args[0] != 1060:
                         raise
+            cursor.execute(
+                """
+                SELECT 1
+                FROM information_schema.statistics
+                WHERE table_schema = %s
+                  AND table_name = 'plate_records'
+                  AND index_name = 'idx_plate_records_job_plate_time'
+                LIMIT 1
+                """,
+                (name,),
+            )
+            if cursor.fetchone() is None:
+                cursor.execute(
+                    """
+                    ALTER TABLE `plate_records`
+                    ADD INDEX `idx_plate_records_job_plate_time`
+                        (`job_id`, `plate_number`, `timestamp`)
+                    """
+                )
             # Legacy live jobs stored a device index or stream URL as their source.
             live_source = rf"^[0-9]+$|^({'|'.join(CAMERA_SCHEMES)})://"
             cursor.execute(

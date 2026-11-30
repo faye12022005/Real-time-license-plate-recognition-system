@@ -22,6 +22,7 @@ from src.core.detector import (
     PlateDetector,
     VehicleDetector,
     map_vehicle_type,
+    resolve_device,
     select_vehicle_for_plate,
 )
 from src.core.ocr import PlateOCR
@@ -78,6 +79,7 @@ class TrackState:
     first_pts_ms: int = 0
     last_pts_ms: int = 0
     last_frame_index: int = 0
+    last_ocr_frame: int = -10**9
     emitted: bool = False
     vehicle_type: str = "car"
     plate_type: str = "white"
@@ -121,6 +123,42 @@ def _has_only_letter_insertions(shorter: str, longer: str) -> bool:
     return bool(extra) and all(character.isalpha() for character in extra)
 
 
+def _edit_distance(first: str, second: str) -> int:
+    """Levenshtein distance between two short plate strings."""
+    if first == second:
+        return 0
+    if not first:
+        return len(second)
+    if not second:
+        return len(first)
+    previous = list(range(len(second) + 1))
+    for i, first_char in enumerate(first, start=1):
+        current = [i]
+        for j, second_char in enumerate(second, start=1):
+            current.append(
+                min(
+                    previous[j] + 1,
+                    current[j - 1] + 1,
+                    previous[j - 1] + (0 if first_char == second_char else 1),
+                )
+            )
+        previous = current
+    return previous[-1]
+
+
+def _plates_similar(first: str, second: str, max_distance: int) -> bool:
+    """True when two OCR candidates likely describe the same physical plate."""
+    if first == second:
+        return True
+    if not first or not second:
+        return False
+    if abs(len(first) - len(second)) > max(1, max_distance):
+        return False
+    if _edit_distance(first, second) <= max_distance:
+        return True
+    return _trailing_digits(first) == _trailing_digits(second)
+
+
 class ALPRPipeline:
     """End-to-end license plate recognition pipeline."""
 
@@ -130,36 +168,61 @@ class ALPRPipeline:
         vehicle_model_path: Optional[str | Path] = settings.VEHICLE_MODEL_PATH,
         char_model_path: str | Path = settings.CHAR_MODEL_PATH,
         ocr_mode: str = "hybrid",
-        gpu: bool = False,
+        gpu: Optional[bool] = None,
         plate_confidence: float = settings.PLATE_CONFIDENCE,
         vehicle_confidence: float = settings.VEHICLE_CONFIDENCE,
         char_confidence: float = settings.CHAR_CONFIDENCE,
         imgsz: int = settings.IMAGE_SIZE,
+        ocr_imgsz: Optional[int] = None,
         device: Optional[str] = None,
+        half: Optional[bool] = settings.DETECTOR_HALF,
+        enable_vehicle_detector: Optional[bool] = None,
         stride: int = settings.FRAME_STRIDE,
+        ocr_interval: int = settings.OCR_FRAME_INTERVAL,
         min_votes: int = settings.MIN_PLATE_VOTES,
         high_confidence_accept: float = settings.HIGH_CONFIDENCE_ACCEPT,
+        video_dedup_window_seconds: float = settings.VIDEO_DEDUP_WINDOW_SECONDS,
+        video_dedup_max_edit_distance: int = settings.VIDEO_DEDUP_MAX_EDIT_DISTANCE,
         track_iou: float = settings.TRACK_IOU_THRESHOLD,
         track_max_age: int = settings.TRACK_MAX_AGE,
         save_crops: bool = settings.SAVE_CROPS,
     ) -> None:
+        resolved_device = resolve_device(device)
+        ocr_imgsz = int(ocr_imgsz or settings.OCR_IMAGE_SIZE)
+        vehicle_enabled = (
+            settings.ENABLE_VEHICLE_DETECTOR
+            if enable_vehicle_detector is None
+            else bool(enable_vehicle_detector)
+        )
+        LOGGER.info(
+            "Pipeline device=%s imgsz=%d ocr_imgsz=%d half=%s",
+            resolved_device,
+            imgsz,
+            ocr_imgsz,
+            half,
+        )
+
         self.plate_detector = PlateDetector(
             model_path=plate_model_path,
             confidence=plate_confidence,
             iou=settings.IOU_THRESHOLD,
             imgsz=imgsz,
-            device=device,
+            device=resolved_device,
+            half=half,
         )
 
         self.vehicle_detector: Optional[VehicleDetector] = None
-        if vehicle_model_path is not None and Path(vehicle_model_path).exists():
+        if not vehicle_enabled:
+            LOGGER.info("Vehicle detector disabled by configuration.")
+        elif vehicle_model_path is not None and Path(vehicle_model_path).exists():
             try:
                 self.vehicle_detector = VehicleDetector(
                     model_path=vehicle_model_path,
                     confidence=vehicle_confidence,
                     iou=settings.IOU_THRESHOLD,
                     imgsz=imgsz,
-                    device=device,
+                    device=resolved_device,
+                    half=half,
                 )
             except Exception as exc:  # noqa: BLE001 - vehicle model is optional
                 LOGGER.warning("Vehicle detector disabled: %s", exc)
@@ -171,13 +234,21 @@ class ALPRPipeline:
             mode=ocr_mode,
             gpu=gpu,
             char_confidence=char_confidence,
-            imgsz=imgsz,
-            device=device,
+            imgsz=ocr_imgsz,
+            device=resolved_device,
+            half=half,
         )
         self.tracker = IoUTracker(iou_threshold=track_iou, max_age=track_max_age)
         self.stride = max(1, int(stride))
+        self.ocr_interval = max(1, int(ocr_interval))
         self.min_votes = max(1, int(min_votes))
         self.high_confidence_accept = float(high_confidence_accept)
+        self.video_dedup_window_ms = max(
+            0, int(float(video_dedup_window_seconds) * 1000)
+        )
+        self.video_dedup_max_edit_distance = max(
+            0, int(video_dedup_max_edit_distance)
+        )
         self.save_crops = bool(save_crops)
 
     def process_video(
@@ -364,7 +435,7 @@ class ALPRPipeline:
         stop_event: threading.Event | None = None,
         frame_callback: Callable[[np.ndarray], None] | None = None,
         record_callback: Callable[[list[PlateRecord]], None] | None = None,
-        stream_max_fps: float = 12.0,
+        plate_cooldown_seconds: float = settings.REALTIME_PLATE_COOLDOWN_SECONDS,
     ) -> ProcessingResult:
         """Process a live camera/stream and emit plate records as they are confirmed.
 
@@ -419,7 +490,7 @@ class ALPRPipeline:
         writer_failed = False
 
         states: dict[int, TrackState] = {}
-        matches: list[tuple[Track, Detection]] = []
+        recent_plates: dict[str, float] = {}
         records: list[PlateRecord] = []
         processed_frames = 0
         started_at = time.perf_counter()
@@ -502,6 +573,12 @@ class ALPRPipeline:
                         job=job,
                         video_source=source_url,
                         crops_dir=crops_dir,
+                    )
+                    new_records = self._suppress_recent_plates(
+                        new_records,
+                        recent_plates,
+                        time.perf_counter(),
+                        plate_cooldown_seconds,
                     )
                     if new_records:
                         records.extend(new_records)
@@ -592,6 +669,12 @@ class ALPRPipeline:
                 video_path=source_url,
                 crops_dir=crops_dir,
             )
+            final_records = self._suppress_recent_plates(
+                final_records,
+                recent_plates,
+                time.perf_counter(),
+                plate_cooldown_seconds,
+            )
             if final_records:
                 records.extend(final_records)
                 self._persist_records(repository, final_records)
@@ -644,6 +727,41 @@ class ALPRPipeline:
             results_csv=results_csv,
         )
 
+    @staticmethod
+    def _suppress_recent_plates(
+        records: list[PlateRecord],
+        recent_plates: dict[str, float],
+        now: float,
+        cooldown_seconds: float,
+    ) -> list[PlateRecord]:
+        """Drop records whose plate was already emitted within the cooldown window."""
+        if not records:
+            return records
+        cooldown = max(0.0, float(cooldown_seconds))
+        if cooldown <= 0:
+            return records
+
+        kept: list[PlateRecord] = []
+        for record in records:
+            plate = canonicalize_plate(record.plate_number)
+            last_seen = recent_plates.get(plate)
+            if last_seen is not None and now - last_seen < cooldown:
+                LOGGER.info(
+                    "Skipped duplicate plate %s (cooldown %.0fs remaining)",
+                    record.plate_display,
+                    cooldown - (now - last_seen),
+                )
+                continue
+            recent_plates[plate] = now
+            kept.append(record)
+
+        if len(recent_plates) > 256:
+            cutoff = now - cooldown
+            for plate, last_seen in list(recent_plates.items()):
+                if last_seen < cutoff:
+                    recent_plates.pop(plate, None)
+        return kept
+
     def _collect_realtime_records(
         self,
         states: dict[int, TrackState],
@@ -693,11 +811,7 @@ class ALPRPipeline:
             ),
         )
         votes = state.votes.get(plate_number, 0)
-        average_confidence = state.vote_scores.get(plate_number, 0.0) / max(1, votes)
-        return (
-            votes >= self.min_votes
-            or average_confidence >= self.high_confidence_accept
-        )
+        return votes >= self.min_votes
 
     @staticmethod
     def _persist_records(
@@ -734,21 +848,15 @@ class ALPRPipeline:
 
         for track, detection in matches:
             state = states.get(track.track_id)
-            if state is not None:
-                state.observe_center(detection.center)
-            if state is not None and state.votes:
-                top_votes = max(state.votes.values())
-                if top_votes >= self.min_votes and state.best_confidence >= self.high_confidence_accept:
-                    state.last_frame_index = frame_index
-                    state.last_pts_ms = pts_ms
-                    if draw_annotations:
-                        draw_plate_label(
-                            frame,
-                            detection.bbox,
-                            format_plate(state.best_text),
-                            state.best_confidence,
-                        )
-                    continue
+            if state is None:
+                state = TrackState(track_id=track.track_id, first_pts_ms=pts_ms)
+                states[track.track_id] = state
+            if state.emitted:
+                continue
+            if frame_index - state.last_ocr_frame < self.ocr_interval:
+                continue
+            state.last_ocr_frame = frame_index
+            state.last_frame_index = frame_index
 
             crop = crop_with_padding(frame, detection.bbox, pad_ratio=0.15)
             if crop.size == 0:
@@ -762,17 +870,6 @@ class ALPRPipeline:
                     track.track_id,
                 )
                 continue
-
-            state = states.get(track.track_id)
-            if state is None:
-                state = TrackState(
-                    track_id=track.track_id,
-                    first_pts_ms=pts_ms,
-                    start_center=detection.center,
-                    last_center=detection.center,
-                )
-                states[track.track_id] = state
-            state.last_frame_index = frame_index
 
             crop_quality = quality_score(crop)
             combined_confidence = self._combined_confidence(detection.confidence, ocr_result)
@@ -870,16 +967,37 @@ class ALPRPipeline:
                 }
             )
 
+        dedup_window_ms = int(
+            getattr(
+                self,
+                "video_dedup_window_ms",
+                int(settings.VIDEO_DEDUP_WINDOW_SECONDS * 1000),
+            )
+        )
+        dedup_max_distance = int(
+            getattr(
+                self,
+                "video_dedup_max_edit_distance",
+                settings.VIDEO_DEDUP_MAX_EDIT_DISTANCE,
+            )
+        )
+
         clusters: list[dict] = []
         for candidate in sorted(candidates, key=lambda item: item["first_pts_ms"]):
             for cluster in clusters:
-                if cluster["tail"] != candidate["tail"]:
+                if not any(
+                    _plates_similar(
+                        candidate["plate_number"], plate, dedup_max_distance
+                    )
+                    for plate in cluster["plates"]
+                ):
                     continue
-                if candidate["first_pts_ms"] - cluster["last_pts_ms"] > 3000:
+                if candidate["first_pts_ms"] - cluster["last_pts_ms"] > dedup_window_ms:
                     continue
-                if cluster["first_pts_ms"] - candidate["last_pts_ms"] > 3000:
+                if cluster["first_pts_ms"] - candidate["last_pts_ms"] > dedup_window_ms:
                     continue
                 cluster["members"].append(candidate)
+                cluster["plates"].append(candidate["plate_number"])
                 cluster["first_pts_ms"] = min(
                     cluster["first_pts_ms"], candidate["first_pts_ms"]
                 )
@@ -890,7 +1008,7 @@ class ALPRPipeline:
             else:
                 clusters.append(
                     {
-                        "tail": candidate["tail"],
+                        "plates": [candidate["plate_number"]],
                         "members": [candidate],
                         "first_pts_ms": candidate["first_pts_ms"],
                         "last_pts_ms": candidate["last_pts_ms"],
@@ -965,7 +1083,7 @@ class ALPRPipeline:
             )
 
             total_votes = sum(member["votes"] for member in members)
-            first_pts_ms = cluster["first_pts_ms"]
+            record_pts_ms = cluster["last_pts_ms"]
             confidence_score = representative["confidence"]
             quality = representative["quality"]
 
@@ -984,13 +1102,7 @@ class ALPRPipeline:
                 if written:
                     crop_reference = str(crop_path)
 
-            motion_dx = 0.0
-            motion_dy = 0.0
-            if best_state.start_center and best_state.last_center:
-                motion_dx = best_state.last_center[0] - best_state.start_center[0]
-                motion_dy = best_state.last_center[1] - best_state.start_center[1]
-
-            first_seconds = first_pts_ms / 1000.0
+            record_seconds = record_pts_ms / 1000.0
             records.append(
                 PlateRecord(
                     id=f"rec-{uuid.uuid4().hex[:12]}",
@@ -1005,8 +1117,8 @@ class ALPRPipeline:
                     confidence_score=confidence_score,
                     quality_score=quality,
                     crop_image_url=crop_reference,
-                    pts_ms=first_pts_ms,
-                    video_time_str=format_seconds(first_seconds),
+                    pts_ms=record_pts_ms,
+                    video_time_str=format_seconds(record_seconds),
                     timestamp=datetime.now(timezone.utc).isoformat(),
                     video_url="",
                     votes=total_votes,

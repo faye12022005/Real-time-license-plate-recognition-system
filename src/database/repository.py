@@ -11,7 +11,14 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from typing import Any, Optional
 
+from config import settings
 from src.database.connection import connection, init_db
+from src.database.dedup import (
+    dedupe_records,
+    is_recent_duplicate,
+    parse_timestamp,
+    record_key,
+)
 from src.models import PlateRecord, VideoJob
 from src.utils.plate_validator import canonicalize_plate, format_plate, is_valid_plate, province_name
 
@@ -138,12 +145,62 @@ class PlateRepository:
                 cursor.execute(UPSERT_RECORD_SQL, _record_params(record))
 
     def save_records(self, records: list[PlateRecord]) -> None:
+        records = dedupe_records(records)
         if not records:
             return
+        window_seconds = float(getattr(settings, "DB_DEDUP_WINDOW_SECONDS", 600.0))
         with connection(self.database) as conn:
             with conn.cursor() as cursor:
+                if window_seconds > 0:
+                    latest = self._latest_record_times(cursor, records)
+                    records = [
+                        record
+                        for record in records
+                        if not is_recent_duplicate(
+                            record.timestamp,
+                            latest.get(record_key(record)),
+                            window_seconds,
+                        )
+                    ]
                 for record in records:
                     cursor.execute(UPSERT_RECORD_SQL, _record_params(record))
+
+    @staticmethod
+    def _latest_record_times(
+        cursor,
+        records: list[PlateRecord],
+    ) -> dict[tuple[str, str], datetime]:
+        job_ids = sorted({record.job_id for record in records})
+        plate_numbers = sorted(
+            {record_key(record)[1] for record in records}
+        )
+        if not job_ids or not plate_numbers:
+            return {}
+
+        job_placeholders = ", ".join(["%s"] * len(job_ids))
+        plate_placeholders = ", ".join(["%s"] * len(plate_numbers))
+        cursor.execute(
+            f"""
+            SELECT `job_id`, `plate_number`, `timestamp`
+            FROM `plate_records`
+            WHERE `job_id` IN ({job_placeholders})
+              AND `plate_number` IN ({plate_placeholders})
+            """,
+            (*job_ids, *plate_numbers),
+        )
+        latest: dict[tuple[str, str], datetime] = {}
+        for row in cursor.fetchall():
+            parsed = parse_timestamp(row["timestamp"])
+            if parsed is None:
+                continue
+            key = (
+                row["job_id"],
+                canonicalize_plate(row["plate_number"]) or row["plate_number"],
+            )
+            current = latest.get(key)
+            if current is None or parsed > current:
+                latest[key] = parsed
+        return latest
 
     def list_records(
         self,

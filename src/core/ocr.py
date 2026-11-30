@@ -18,7 +18,7 @@ from typing import Iterable, Optional
 import numpy as np
 
 from config.settings import CHAR_CONFIDENCE, OCR_ALPHABET
-from src.core.detector import YoloDetector
+from src.core.detector import YoloDetector, resolve_device
 from src.models import Detection, OCRResult
 from src.utils.image_processing import prepare_ocr_variants
 from src.utils.logger import get_logger
@@ -142,12 +142,14 @@ class CharDetectorOCR:
         confidence: float = CHAR_CONFIDENCE,
         imgsz: int = 640,
         device: Optional[str] = None,
+        half: Optional[bool] = None,
     ) -> None:
         self.detector = YoloDetector(
             model_path=model_path,
             confidence=confidence,
             imgsz=imgsz,
             device=device,
+            half=half,
         )
 
     def read(self, image: np.ndarray) -> OCRResult:
@@ -257,16 +259,20 @@ class PlateOCR:
         self,
         char_model_path: Optional[str | Path] = None,
         mode: str = "hybrid",
-        gpu: bool = False,
+        gpu: Optional[bool] = None,
         char_confidence: float = CHAR_CONFIDENCE,
         imgsz: int = 640,
         device: Optional[str] = None,
+        half: Optional[bool] = None,
     ) -> None:
         from config import settings
         char_model_path = char_model_path or settings.CHAR_MODEL_PATH
         self.mode = mode
         self.char_ocr: Optional[CharDetectorOCR] = None
         self.easy_ocr: Optional[EasyOCRReader] = None
+        resolved_device = resolve_device(device)
+        if gpu is None:
+            gpu = resolved_device.startswith("cuda")
 
         if mode not in {"hybrid", "easyocr", "char"}:
             raise ValueError("OCR mode must be one of: hybrid, easyocr, char")
@@ -276,7 +282,8 @@ class PlateOCR:
                 model_path=char_model_path,
                 confidence=char_confidence,
                 imgsz=imgsz,
-                device=device,
+                device=resolved_device,
+                half=half,
             )
 
         if mode in {"hybrid", "easyocr"}:
@@ -287,13 +294,22 @@ class PlateOCR:
                     raise
                 LOGGER.warning("%s Falling back to the A-Z character detector.", exc)
 
+        self.char_shortcut_confidence = float(
+            getattr(settings, "OCR_CHAR_SHORTCUT_CONFIDENCE", 0.60)
+        )
+        self.easy_max_variants = max(
+            1, int(getattr(settings, "OCR_EASY_MAX_VARIANTS", 2))
+        )
+        self.easy_early_exit_confidence = float(
+            getattr(settings, "OCR_EASY_EARLY_EXIT_CONFIDENCE", 0.70)
+        )
+
     def read(self, crop: np.ndarray) -> OCRResult:
         """Read a license plate crop (BGR image)."""
         if crop is None or crop.size == 0:
             return OCRResult(text="", confidence=0.0, source="none")
 
         variants = prepare_ocr_variants(crop)
-        easy_result = self._best_easy_result(variants)
         char_result = (
             self.char_ocr.read(variants[0]) if self.char_ocr is not None else None
         )
@@ -301,6 +317,21 @@ class PlateOCR:
         if self.mode == "char":
             return char_result or OCRResult(text="", confidence=0.0, source="char_az")
 
+        if char_result is not None and char_result.text:
+            char_text = canonicalize_plate(char_result.text)
+            if (
+                is_valid_plate(char_text)
+                and char_result.confidence >= self.char_shortcut_confidence
+            ):
+                char_result.text = char_text
+                return char_result
+
+        if self.easy_ocr is None:
+            if char_result is not None and char_result.text:
+                return char_result
+            return OCRResult(text="", confidence=0.0, source="char_az")
+
+        easy_result = self._best_easy_result(variants)
         if easy_result is None or not easy_result.text:
             if char_result is not None and char_result.text:
                 return char_result
@@ -313,23 +344,31 @@ class PlateOCR:
                 fused.text = canonical
         return fused
 
+    @staticmethod
+    def _easy_rank(result: OCRResult) -> tuple[bool, float, int]:
+        return (
+            is_valid_plate(canonicalize_plate(result.text)),
+            result.confidence,
+            len(result.text),
+        )
+
     def _best_easy_result(self, variants: list[np.ndarray]) -> Optional[OCRResult]:
         if self.easy_ocr is None:
             return None
 
-        candidates = [self.easy_ocr.read(variant) for variant in variants]
-        candidates = [candidate for candidate in candidates if candidate.text]
-        if not candidates:
-            return None
-
-        return max(
-            candidates,
-            key=lambda result: (
-                is_valid_plate(result.text),
-                result.confidence,
-                len(result.text),
-            ),
-        )
+        best: Optional[OCRResult] = None
+        for variant in variants[: self.easy_max_variants]:
+            candidate = self.easy_ocr.read(variant)
+            if not candidate.text:
+                continue
+            if best is None or self._easy_rank(candidate) > self._easy_rank(best):
+                best = candidate
+            if (
+                is_valid_plate(canonicalize_plate(candidate.text))
+                and candidate.confidence >= self.easy_early_exit_confidence
+            ):
+                break
+        return best
 
     @staticmethod
     def _fuse(easy_result: OCRResult, char_result: Optional[OCRResult]) -> OCRResult:

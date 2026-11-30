@@ -37,6 +37,7 @@ def make_pipeline() -> ALPRPipeline:
     pipeline = ALPRPipeline.__new__(ALPRPipeline)
     pipeline.min_votes = 2
     pipeline.high_confidence_accept = 0.75
+    pipeline.ocr_interval = 1
     pipeline.save_crops = False
     return pipeline
 
@@ -112,6 +113,48 @@ def test_build_records_keeps_distinct_tails_separate() -> None:
     )
 
     assert {record.plate_number for record in records} == {"30A84469", "30E69937"}
+
+
+def test_build_records_merges_near_variants_within_long_window() -> None:
+    states = {
+        1: make_state(1, "51F88234", 0.81, 1000),
+        2: make_state(2, "51F88244", 0.79, 25000),
+    }
+    pipeline = make_pipeline()
+    pipeline.video_dedup_window_ms = 30000
+    pipeline.video_dedup_max_edit_distance = 1
+    job = VideoJob(id="job-test", filename="test.mp4", file_size_bytes=0)
+
+    records = pipeline._build_records(
+        states=states,
+        job=job,
+        video_path=Path("test.mp4"),
+        crops_dir=Path("."),
+    )
+
+    plates = [record.plate_number for record in records]
+    assert "51F88234" in plates
+    assert "51F88244" not in plates
+
+
+def test_build_records_keeps_variants_outside_dedup_window() -> None:
+    states = {
+        1: make_state(1, "51F88234", 0.81, 1000),
+        2: make_state(2, "51F88235", 0.79, 40000),
+    }
+    pipeline = make_pipeline()
+    pipeline.video_dedup_window_ms = 30000
+    pipeline.video_dedup_max_edit_distance = 1
+    job = VideoJob(id="job-test", filename="test.mp4", file_size_bytes=0)
+
+    records = pipeline._build_records(
+        states=states,
+        job=job,
+        video_path=Path("test.mp4"),
+        crops_dir=Path("."),
+    )
+
+    assert {record.plate_number for record in records} == {"51F88234", "51F88235"}
 
 
 def test_build_records_filters_low_support_candidates() -> None:

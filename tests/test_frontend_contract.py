@@ -292,7 +292,11 @@ def test_upload_history_media_trace_delete_and_events(context, monkeypatch):
     monkeypatch.setattr(alpr_pipeline, "ALPRPipeline", Pipeline)
     with client.websocket_connect("/ws") as ws:
         assert ws.receive_json()["event"] == "handshake"
-        response = client.post("/api/v1/videos/upload", files={"file": ("contract.mp4", b"test-video", "video/mp4")})
+        response = client.post(
+            "/api/v1/videos/upload",
+            params={"save_db": "true"},
+            files={"file": ("contract.mp4", b"test-video", "video/mp4")},
+        )
         assert response.status_code == 200, response.text
         job_id = response.json()["job_id"]
         assert ws.receive_json()["event"] == "video_job_created"
