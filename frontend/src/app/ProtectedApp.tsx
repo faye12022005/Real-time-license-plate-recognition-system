@@ -20,14 +20,23 @@ export function ProtectedApp({ children }: { children: React.ReactNode }) {
       router.replace(`/login?redirect=${encodeURIComponent(pathname)}`);
     }
     if (!isLoading && user && isPublicPath) {
-      router.replace("/parking");
+      // Tôn trọng ?redirect= (đã chặn URL ngoài) thay vì luôn về /parking.
+      const target = new URLSearchParams(window.location.search).get("redirect");
+      const safeTarget =
+        target && target.startsWith("/") && !target.startsWith("//") ? target : "/parking";
+      router.replace(safeTarget);
     }
   }, [user, isLoading, pathname, isPublicPath, router]);
 
-  if (isLoading) {
+  if (isLoading && !isPublicPath) {
     return (
-      <div className="flex items-center justify-center min-h-screen">
-        <Loader2 className="w-10 h-10 animate-spin text-primary" />
+      <div
+        role="status"
+        aria-live="polite"
+        className="flex min-h-screen items-center justify-center"
+      >
+        <Loader2 className="h-10 w-10 animate-spin text-primary" aria-hidden="true" />
+        <span className="sr-only">Đang kiểm tra phiên đăng nhập…</span>
       </div>
     );
   }

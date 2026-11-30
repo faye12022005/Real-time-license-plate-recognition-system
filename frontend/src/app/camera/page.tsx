@@ -68,6 +68,15 @@ const STATUS_LABELS: Record<string, string> = {
   failed: "Lỗi",
 };
 
+// Backend /status trả về cả session đã kết thúc trong "sessions". Các trạng
+// thái này không được tính là đang chạy, nếu không nút Dừng sẽ tự bật lại.
+const TERMINAL_STATUSES = new Set<CameraSession["status"]>([
+  "stopping",
+  "stopped",
+  "completed",
+  "failed",
+]);
+
 function formatDuration(totalSeconds: number): string {
   const seconds = Math.max(0, Math.floor(totalSeconds));
   const minutes = Math.floor(seconds / 60);
@@ -166,17 +175,34 @@ export default function CameraPage() {
     try {
       const status = await getCameraStatus();
       setBackendOnline(true);
-      setActive(status.active);
-      setSession(status.session);
-      if (status.sessions && status.sessions.length > 0) {
-        setSessions(status.sessions);
-      } else if (status.session) {
-        setSessions([status.session]);
-      } else {
-        setSessions([]);
-      }
-      if (status.active_sources && status.active_sources.length > 0) {
-        setSelectedCameras(status.active_sources);
+      // Chỉ giữ các session đang thực sự chạy. Backend liệt kê cả session đã
+      // dừng/lỗi trong "sessions", khiến UI tưởng camera vẫn đang chạy.
+      const liveSessions = (status.sessions ?? []).filter(
+        (item) => !TERMINAL_STATUSES.has(item.status)
+      );
+      const fallbackSession =
+        status.session && !TERMINAL_STATUSES.has(status.session.status)
+          ? status.session
+          : null;
+      const primaryLive =
+        liveSessions.find((item) => item.id === status.session?.id) ??
+        fallbackSession ??
+        liveSessions[0] ??
+        null;
+      const runningSessions =
+        liveSessions.length > 0
+          ? liveSessions
+          : primaryLive
+          ? [primaryLive]
+          : [];
+
+      setActive(runningSessions.length > 0);
+      setSession(primaryLive);
+      setSessions(runningSessions);
+      if (runningSessions.length > 0) {
+        setSelectedCameras(
+          runningSessions.map((item) => item.source_raw || String(item.source))
+        );
       }
     } catch {
       setBackendOnline(false);
@@ -209,7 +235,10 @@ export default function CameraPage() {
   }, [scanCameras, refreshStatus, refreshRecords]);
 
   // Polling chu kỳ 1.5s khi camera đang chạy
-  const isRunning = active || sessions.length > 0 || (session ? session.status === "starting" || session.status === "running" : false);
+  const isRunning =
+    active ||
+    sessions.length > 0 ||
+    (session ? !TERMINAL_STATUSES.has(session.status) : false);
 
   useEffect(() => {
     if (!isRunning) return;
@@ -379,7 +408,6 @@ export default function CameraPage() {
       setDevices((previous) =>
         previous.map((device) => ({ ...device, in_use: false }))
       );
-      await refreshStatus();
       void scanCameras(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Không thể dừng camera.");

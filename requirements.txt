@@ -1,5 +1,6 @@
 # ==============================================================================
 # SMART ALPR 2.0 - Core AI, Vision, Backend & Database Dependencies
+# Cài đặt trong venv: python -m pip install -r requirements.txt
 # ==============================================================================
 
 # Core Computer Vision & Deep Learning
@@ -21,7 +22,6 @@ fastapi>=0.115.0
 uvicorn[standard]>=0.30.0
 python-multipart>=0.0.9
 websockets>=12.0
-pydantic>=2.5.0
 pydantic[email]>=2.5.0
 python-dotenv>=1.0.0
 loguru>=0.7.2
@@ -31,8 +31,11 @@ tqdm>=4.66.0
 # Database Drivers & Security
 PyMySQL>=1.1.0
 cryptography>=41.0.0
-python-jose[cryptography]>=3.3.0
-passlib[bcrypt]>=1.7.4
+
+# Auth/JWT bắt buộc cho src/auth/jwt.py (jose, passlib, bcrypt, email-validator)
+python-jose[cryptography]>=3.5.0
+passlib[bcrypt]>=1.9.5
+email-validator>=2.4.0
 
 openpyxl>=3.1.0
 

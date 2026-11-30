@@ -479,7 +479,9 @@ def get_configured_cameras_endpoint() -> dict:
 @router.post("/configured", summary="Thêm camera mới bằng link HTTP/RTSP")
 def add_configured_camera_endpoint(payload: ConfiguredCameraCreate) -> dict:
     url = payload.source.strip()
-    test_res = test_stream_connection(url, timeout=6.0)
+    # The browser already probed the stream with a longer timeout; use the same
+    # budget here so slow phone cameras (IP Webcam/DroidCam) are not rejected.
+    test_res = test_stream_connection(url, timeout=15.0)
     if not test_res.get("connected"):
         raise HTTPException(
             status_code=400,

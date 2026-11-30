@@ -41,6 +41,71 @@
   }
 }
 
+/* Vùng cuộn nhưng ẩn hoàn toàn thanh cuộn (sidebar).
+   Đặt ngoài @layer để thắng rule ::-webkit-scrollbar ở layer base. */
+.scrollbar-invisible {
+  scrollbar-width: none; /* Firefox */
+  -ms-overflow-style: none; /* Edge legacy */
+}
+
+.scrollbar-invisible::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none; /* Chromium, Safari */
+}
+
+/* Trang đăng nhập: nền lưới kỹ thuật + quầng sáng primary trên panel thương hiệu.
+   Chỉ dùng biến thể alpha của token hiện có, không thêm màu mới. */
+.login-brand-grid {
+  background-image:
+    linear-gradient(to right, rgb(255 255 255 / 0.055) 1px, transparent 1px),
+    linear-gradient(to bottom, rgb(255 255 255 / 0.055) 1px, transparent 1px);
+  background-size: 44px 44px;
+  -webkit-mask-image: radial-gradient(ellipse 85% 65% at 25% 15%, black 0%, transparent 72%);
+  mask-image: radial-gradient(ellipse 85% 65% at 25% 15%, black 0%, transparent 72%);
+}
+
+.login-brand-glow {
+  background:
+    radial-gradient(
+      circle at 18% 8%,
+      color-mix(in srgb, var(--color-primary) 42%, transparent),
+      transparent 55%
+    ),
+    radial-gradient(
+      circle at 85% 92%,
+      color-mix(in srgb, var(--color-primary) 18%, transparent),
+      transparent 55%
+    );
+}
+
+/* Một chuyển động vào trang duy nhất, tắt khi người dùng giảm chuyển động. */
+@keyframes login-rise {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.login-rise {
+  animation: login-rise 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.login-rise-delay {
+  animation-delay: 90ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .login-rise,
+  .login-rise-delay {
+    animation: none;
+  }
+}
+
 /* Bento Card Style */
 .bento-card {
   background-color: #FFFFFF;

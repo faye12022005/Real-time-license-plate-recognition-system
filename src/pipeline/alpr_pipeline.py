@@ -436,6 +436,7 @@ class ALPRPipeline:
         frame_callback: Callable[[np.ndarray], None] | None = None,
         record_callback: Callable[[list[PlateRecord]], None] | None = None,
         plate_cooldown_seconds: float = settings.REALTIME_PLATE_COOLDOWN_SECONDS,
+        stream_max_fps: float = 12.0,
     ) -> ProcessingResult:
         """Process a live camera/stream and emit plate records as they are confirmed.
 
@@ -851,6 +852,7 @@ class ALPRPipeline:
             if state is None:
                 state = TrackState(track_id=track.track_id, first_pts_ms=pts_ms)
                 states[track.track_id] = state
+            state.observe_center(detection.center)
             if state.emitted:
                 continue
             if frame_index - state.last_ocr_frame < self.ocr_interval:
@@ -1101,6 +1103,12 @@ class ALPRPipeline:
                 )
                 if written:
                     crop_reference = str(crop_path)
+
+            motion_dx = 0.0
+            motion_dy = 0.0
+            if best_state.start_center and best_state.last_center:
+                motion_dx = best_state.last_center[0] - best_state.start_center[0]
+                motion_dy = best_state.last_center[1] - best_state.start_center[1]
 
             record_seconds = record_pts_ms / 1000.0
             records.append(

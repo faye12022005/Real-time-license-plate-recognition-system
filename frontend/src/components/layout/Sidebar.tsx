@@ -47,12 +47,6 @@ const NAV_ITEMS = [
     badge: "Smart",
   },
   {
-    name: "Xe Cư dân",
-    href: "/residents",
-    icon: Building2,
-    badge: null,
-  },
-  {
     name: "Camera trực tiếp",
     href: "/camera",
     icon: Camera,
@@ -71,7 +65,6 @@ const NAV_ITEMS = [
     badge: null,
   },
 ];
-
 const SETTINGS_SUB_ITEMS = [
   { id: "parking", name: "Bãi xe & Bảng giá", href: "/settings?tab=parking", icon: Car },
   { id: "ai", name: "AI & Barie", href: "/settings?tab=ai", icon: Sparkles },
@@ -82,8 +75,6 @@ const SETTINGS_SUB_ITEMS = [
 
 const PARKING_SUB_ITEMS = [
   { id: "parking-events", name: "Ghi nhận xe ra/vào", href: "/parking", icon: ArrowLeftRight },
-  { id: "parking-exceptions", name: "Hàng chờ ngoại lệ", href: "/parking/exceptions", icon: ShieldAlert },
-  { id: "parking-shift", name: "Bàn giao ca", href: "/parking/shift", icon: ClipboardCheck },
   { id: "cameras", name: "Quản lý camera giám sát", href: "/cameras", icon: Camera },
 ];
 
@@ -275,10 +266,10 @@ export function Sidebar({ onLogout }: SidebarProps) {
   }, []);
 
   return (
-    <aside className="w-64 bg-surface border-r border-border h-screen flex flex-col justify-between shrink-0 sticky top-0 z-30 select-none">
-      {/* Top: Logo & Tech Brand */}
-      <div>
-        <div className="p-5 border-b border-border/80 flex items-center justify-between">
+    <aside className="w-64 bg-surface border-r border-border h-screen flex flex-col justify-between shrink-0 sticky top-0 z-30 select-none overflow-hidden">
+      {/* Top: Logo & Tech Brand (logo ghim, nav cuộn bên dưới) */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain scrollbar-invisible">
+        <div className="sticky top-0 z-10 bg-surface p-5 border-b border-border/80 flex items-center justify-between">
           <Link href="/" className="flex items-center gap-3 group">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-primary to-blue-500 flex items-center justify-center text-white shadow-sm shadow-blue-500/20 group-hover:scale-105 transition-transform">
               <Cpu className="w-5 h-5" />
@@ -312,7 +303,7 @@ export function Sidebar({ onLogout }: SidebarProps) {
       </div>
 
       {/* Bottom: System Status & User Profile */}
-      <div className="p-4 border-t border-border/80 space-y-3 bg-surface">
+      <div className="shrink-0 p-4 border-t border-border/80 space-y-3 bg-surface">
         {/* System Health Card */}
         <div className="p-3 rounded-xl bg-surface-muted border border-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">

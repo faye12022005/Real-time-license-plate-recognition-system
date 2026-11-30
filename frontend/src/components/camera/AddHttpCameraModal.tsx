@@ -60,7 +60,7 @@ export function AddHttpCameraModal({
     setSaveError(null);
 
     try {
-      const res = await testCameraStream(cleanUrl, 6);
+      const res = await testCameraStream(cleanUrl, 15);
       if (res.normalized_url && res.normalized_url !== cleanUrl) {
         setUrl(res.normalized_url);
         cleanUrl = res.normalized_url;

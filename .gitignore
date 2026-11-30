@@ -85,6 +85,19 @@ data/backups/
 # Generated recognition output (annotated videos, crops, JSON/CSV)
 output/
 
+# ---- Local tooling / UI verification artifacts ----
+# Playwright CLI session logs & page snapshots
+.playwright-cli/
+# Taste-skill checks (contains a full Chrome profile, never commit)
+.taste-skill/
+# Screenshot output from UI verification
+shots/
+/sidebar-*.png
+
+# Playwright test artifacts
+playwright-report/
+test-results/
+
 # ---- Misc ----
 *.log
 
