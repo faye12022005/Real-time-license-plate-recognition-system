@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import re
+import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
 
 from config.settings import (
+    DEFAULT_ADMIN_EMAIL,
+    DEFAULT_ADMIN_PASSWORD,
+    DEFAULT_ADMIN_USERNAME,
     MYSQL_CHARSET,
     MYSQL_DATABASE,
     MYSQL_HOST,
@@ -457,6 +462,7 @@ def init_db(database: Optional[str] = None) -> None:
                 """,
                 (live_source,),
             )
+            _seed_default_admin(cursor)
         conn.commit()
     except Exception:
         conn.rollback()
