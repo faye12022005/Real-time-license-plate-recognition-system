@@ -28,7 +28,7 @@ import {
   Zap,
 } from "lucide-react";
 
-import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
+import { PlateBadge } from "@/components/shared/Badge";
 import { SafePlateImage } from "@/components/shared/SafePlateImage";
 import { CameraSettingsModal } from "@/components/camera/CameraSettingsModal";
 import { CameraStreamView } from "@/components/camera/CameraStreamView";
@@ -55,7 +55,6 @@ import {
   saveCameraSettings,
   type CameraSettings,
 } from "@/lib/cameraSettings";
-import type { VehicleType } from "@/types";
 
 const MAX_SELECTED_CAMERAS = 4;
 
@@ -107,7 +106,7 @@ export default function CameraPage() {
   const [osCameraNames, setOsCameraNames] = useState<string[]>([]);
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [selectedCameras, setSelectedCameras] = useState<string[]>(["0"]);
+  const [selectedCameras, setSelectedCameras] = useState<string[]>([]);
 
   // Quản lý Modals & Popups
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -149,6 +148,8 @@ export default function CameraPage() {
         const configuredList: CameraDevice[] = (payload.configured_cameras || []).map((c) => ({
           ...c,
           is_configured: true,
+          is_active: c.is_active ?? (c.available === false ? 0 : 1),
+          available: c.is_active !== 0,
           name: c.name || `Camera IP (${c.source})`,
           type: (c.source || "").toLowerCase().startsWith("http") ? "http" : "rtsp",
         }));
@@ -234,6 +235,22 @@ export default function CameraPage() {
     void refreshRecords();
   }, [scanCameras, refreshStatus, refreshRecords]);
 
+  // Đồng bộ khi người dùng quay lại tab: camera vừa thêm/sửa ở trang
+  // "Camera giám sát" sẽ xuất hiện mà không cần tải lại trang.
+  useEffect(() => {
+    const syncWhenVisible = () => {
+      if (document.visibilityState !== "visible") return;
+      void scanCameras(false);
+      void refreshStatus();
+    };
+    window.addEventListener("focus", syncWhenVisible);
+    document.addEventListener("visibilitychange", syncWhenVisible);
+    return () => {
+      window.removeEventListener("focus", syncWhenVisible);
+      document.removeEventListener("visibilitychange", syncWhenVisible);
+    };
+  }, [scanCameras, refreshStatus]);
+
   // Polling chu kỳ 1.5s khi camera đang chạy
   const isRunning =
     active ||
@@ -252,8 +269,24 @@ export default function CameraPage() {
   // HÀM QUAN TRỌNG: TÍCH VÀO CAMERA NÀO BẬT LIỀN CAMERA ĐÓ TỨC THÌ
   const toggleCamera = async (sourceOrIndex: string) => {
     const key = String(sourceOrIndex).trim();
+    const targetDevice = devices.find(
+      (device) =>
+        String(device.source || device.index) === key || String(device.index) === key
+    );
+    const isChecked = selectedCameras.includes(key);
+
+    if (!isChecked && targetDevice?.is_active === 0) {
+      setError(
+        `Camera "${targetDevice.name || key}" đang tạm dừng trong Camera giám sát. ` +
+          "Hãy bật lại camera ở trang Quản lý camera giám sát trước khi chạy AI."
+      );
+      return;
+    }
+
+    const previousSelected = selectedCameras;
+    const previousSource = source;
     let nextSelected: string[];
-    if (selectedCameras.includes(key)) {
+    if (isChecked) {
       nextSelected = selectedCameras.filter((k) => k !== key);
     } else {
       if (selectedCameras.length >= MAX_SELECTED_CAMERAS) {
@@ -299,7 +332,11 @@ export default function CameraPage() {
         );
       }
     } catch (err) {
+      // Không giữ lại trạng thái "đã bật" nếu backend từ chối hoặc mất kết nối.
+      setSelectedCameras(previousSelected);
+      setSource(previousSource);
       setError(err instanceof Error ? err.message : "Lỗi khi cập nhật camera.");
+      void refreshStatus();
     } finally {
       setBusy(false);
     }
@@ -329,16 +366,24 @@ export default function CameraPage() {
     const newSource = String(newDevice.source || newDevice.index);
     // Bật ngay camera vừa thêm!
     void toggleCamera(newSource);
+    void scanCameras(false);
   };
 
   // Xóa camera đã cấu hình
   const handleDeleteConfiguredCamera = async (id: string) => {
+    const target = devices.find(
+      (device) => device.id === id || String(device.index) === id
+    );
+    const targetKey = String(target?.source || target?.index || id);
     try {
       await deleteConfiguredCamera(id);
-      setDevices((prev) => prev.filter((d) => d.id !== id && String(d.index) !== id));
-      if (selectedCameras.includes(id)) {
-        void toggleCamera(id);
+      setDevices((prev) =>
+        prev.filter((device) => device.id !== id && String(device.index) !== id)
+      );
+      if (selectedCameras.includes(targetKey)) {
+        void toggleCamera(targetKey);
       }
+      void scanCameras(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Lỗi khi xóa camera.");
     }
@@ -507,6 +552,7 @@ export default function CameraPage() {
                       onClick={() => void scanCameras(true)}
                       disabled={scanning}
                       className="p-1 rounded-lg hover:bg-surface-muted text-content-secondary hover:text-primary transition-colors disabled:opacity-50"
+                      aria-label="Quét lại camera"
                       title="Quét lại camera"
                     >
                       <RefreshCw
@@ -518,7 +564,7 @@ export default function CameraPage() {
                   {scanning && devices.length === 0 ? (
                     <div className="flex items-center justify-center gap-2 py-4 text-xs text-content-muted">
                       <RefreshCw className="w-3.5 h-3.5 animate-spin text-primary" />
-                      <span>Đang quét camera trên máy...</span>
+                      <span>Đang quét camera trên máy…</span>
                     </div>
                   ) : devices.length === 0 ? (
                     <div className="py-3 px-2 text-center text-[11px] text-content-muted">
@@ -531,22 +577,26 @@ export default function CameraPage() {
                         const checked = selectedCameras.includes(devKey);
                         const isHttp =
                           device.type === "http" || devKey.toLowerCase().startsWith("http");
+                        const isPaused = device.is_configured && device.is_active === 0;
 
                         return (
                           <label
                             key={devKey}
-                            className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-xs transition cursor-pointer ${
-                              checked
-                                ? "border-primary/60 bg-primary-light"
-                                : "border-border hover:bg-surface-muted"
+                            className={`flex items-center justify-between gap-2 p-2 rounded-xl border text-xs transition ${
+                              isPaused
+                                ? "cursor-not-allowed border-dashed border-border bg-surface-muted/50 opacity-80"
+                                : checked
+                                  ? "cursor-pointer border-primary/60 bg-primary-light"
+                                  : "cursor-pointer border-border hover:bg-surface-muted"
                             }`}
                           >
                             <div className="flex items-center gap-2 min-w-0 flex-1">
                               <input
                                 type="checkbox"
                                 checked={checked}
+                                disabled={isPaused}
                                 onChange={() => void toggleCamera(devKey)}
-                                className="w-3.5 h-3.5 rounded accent-primary cursor-pointer shrink-0"
+                                className="w-3.5 h-3.5 rounded accent-primary cursor-pointer shrink-0 disabled:cursor-not-allowed"
                               />
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5">
@@ -571,12 +621,19 @@ export default function CameraPage() {
                                   {device.width}×{device.height}
                                 </span>
                               )}
-                              {checked && (
+                              {isPaused ? (
+                                <span
+                                  className="flex items-center gap-1 text-[9px] font-bold text-slate-600 bg-slate-200 px-1.5 py-0.5 rounded"
+                                  title="Camera đang tạm dừng trong Camera giám sát"
+                                >
+                                  Tạm dừng
+                                </span>
+                              ) : checked ? (
                                 <span className="flex items-center gap-1 text-[9px] font-bold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded">
                                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
                                   Bật
                                 </span>
-                              )}
+                              ) : null}
                             </div>
                           </label>
                         );
@@ -930,7 +987,6 @@ export default function CameraPage() {
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-1">
                       <PlateBadge display={record.plate_display} />
-                      <VehicleBadge type={record.vehicle_type as VehicleType} />
                       {record.source && (
                         <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 truncate max-w-[110px]">
                           Cam: {record.source}

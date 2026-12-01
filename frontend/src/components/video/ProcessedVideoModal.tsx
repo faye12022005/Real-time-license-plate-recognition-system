@@ -4,7 +4,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { VideoJob, PlateRecord } from "@/types";
 import { alprApi } from "@/lib/api";
 import { resolveMediaUrl } from "@/lib/media";
-import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
+import { PlateBadge } from "@/components/shared/Badge";
 import {
   X,
   Play,

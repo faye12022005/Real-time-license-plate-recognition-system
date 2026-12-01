@@ -297,7 +297,6 @@ def test_exit_without_entry_scenario_creates_exception(context, manifest):
         plate_display=video["plate"],
         province="Test",
         plate_type="white",
-        vehicle_type="car",
         confidence_score=0.9,
         quality_score=0.9,
         crop_image_url=f"/static/parking/{video['file']}_crop.jpg",

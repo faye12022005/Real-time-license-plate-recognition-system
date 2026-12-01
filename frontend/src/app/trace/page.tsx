@@ -10,7 +10,7 @@ import React, {
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { SafePlateImage } from "@/components/shared/SafePlateImage";
-import { VehicleBadge, PlateBadge } from "@/components/shared/Badge";
+import { PlateBadge } from "@/components/shared/Badge";
 import { VideoEvidenceModal } from "@/components/trace/VideoEvidenceModal";
 import { CameraRecordingsButton } from "@/components/trace/CameraRecordingsButton";
 import { alprApi } from "@/lib/api";
@@ -611,7 +611,6 @@ function TraceContent() {
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between rounded-lg border border-border bg-surface px-2 py-1.5">
                     <PlateBadge display={previewRecord.plate_display || previewRecord.plate_number} color={previewRecord.plate_type} />
-                    <VehicleBadge type={previewRecord.vehicle_type} />
                   </div>
 
                   <dl className="grid grid-cols-2 gap-1">
@@ -972,7 +971,6 @@ function TraceContent() {
                             </p>
 
                             <div className="flex min-w-0 items-center justify-between gap-1 whitespace-nowrap">
-                              <VehicleBadge type={record.vehicle_type} />
                               <span className="flex min-w-0 items-center gap-0.5 text-[10px] font-semibold text-content-secondary">
                                 <MapPin className="h-2.5 w-2.5 shrink-0 text-content-muted" />
                                 <span className="truncate">{record.province || getProvinceFromPlate(record.plate_number)}</span>

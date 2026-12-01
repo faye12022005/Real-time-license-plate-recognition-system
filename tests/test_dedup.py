@@ -29,7 +29,6 @@ def make_record(
         plate_display="51F-882.34",
         province="TP. Hồ Chí Minh",
         plate_type="white",
-        vehicle_type="car",
         confidence_score=confidence,
         quality_score=confidence,
         crop_image_url="crops/plate.jpg",

@@ -20,10 +20,7 @@ import numpy as np
 from config import settings
 from src.core.detector import (
     PlateDetector,
-    VehicleDetector,
-    map_vehicle_type,
     resolve_device,
-    select_vehicle_for_plate,
 )
 from src.core.ocr import PlateOCR
 from src.core.tracker import IoUTracker, Track
@@ -70,7 +67,6 @@ class TrackState:
     track_id: int
     votes: Counter = field(default_factory=Counter)
     vote_scores: Counter = field(default_factory=Counter)
-    vehicle_votes: Counter = field(default_factory=Counter)
     plate_type_votes: Counter = field(default_factory=Counter)
     best_text: str = ""
     best_confidence: float = 0.0
@@ -81,7 +77,6 @@ class TrackState:
     last_frame_index: int = 0
     last_ocr_frame: int = -10**9
     emitted: bool = False
-    vehicle_type: str = "car"
     plate_type: str = "white"
     source: str = ""
     start_center: Optional[tuple[float, float]] = None
@@ -165,18 +160,15 @@ class ALPRPipeline:
     def __init__(
         self,
         plate_model_path: str | Path = settings.PLATE_MODEL_PATH,
-        vehicle_model_path: Optional[str | Path] = settings.VEHICLE_MODEL_PATH,
         char_model_path: str | Path = settings.CHAR_MODEL_PATH,
         ocr_mode: str = "hybrid",
         gpu: Optional[bool] = None,
         plate_confidence: float = settings.PLATE_CONFIDENCE,
-        vehicle_confidence: float = settings.VEHICLE_CONFIDENCE,
         char_confidence: float = settings.CHAR_CONFIDENCE,
         imgsz: int = settings.IMAGE_SIZE,
         ocr_imgsz: Optional[int] = None,
         device: Optional[str] = None,
         half: Optional[bool] = settings.DETECTOR_HALF,
-        enable_vehicle_detector: Optional[bool] = None,
         stride: int = settings.FRAME_STRIDE,
         ocr_interval: int = settings.OCR_FRAME_INTERVAL,
         min_votes: int = settings.MIN_PLATE_VOTES,
@@ -189,11 +181,6 @@ class ALPRPipeline:
     ) -> None:
         resolved_device = resolve_device(device)
         ocr_imgsz = int(ocr_imgsz or settings.OCR_IMAGE_SIZE)
-        vehicle_enabled = (
-            settings.ENABLE_VEHICLE_DETECTOR
-            if enable_vehicle_detector is None
-            else bool(enable_vehicle_detector)
-        )
         LOGGER.info(
             "Pipeline device=%s imgsz=%d ocr_imgsz=%d half=%s",
             resolved_device,
@@ -210,24 +197,6 @@ class ALPRPipeline:
             device=resolved_device,
             half=half,
         )
-
-        self.vehicle_detector: Optional[VehicleDetector] = None
-        if not vehicle_enabled:
-            LOGGER.info("Vehicle detector disabled by configuration.")
-        elif vehicle_model_path is not None and Path(vehicle_model_path).exists():
-            try:
-                self.vehicle_detector = VehicleDetector(
-                    model_path=vehicle_model_path,
-                    confidence=vehicle_confidence,
-                    iou=settings.IOU_THRESHOLD,
-                    imgsz=imgsz,
-                    device=resolved_device,
-                    half=half,
-                )
-            except Exception as exc:  # noqa: BLE001 - vehicle model is optional
-                LOGGER.warning("Vehicle detector disabled: %s", exc)
-        else:
-            LOGGER.warning("Vehicle model not found; vehicle_type will default to 'car'.")
 
         self.ocr = PlateOCR(
             char_model_path=char_model_path,
@@ -841,9 +810,6 @@ class ALPRPipeline:
         if not plate_detections:
             return matches
 
-        vehicle_detections = (
-            self.vehicle_detector.predict(frame) if self.vehicle_detector else []
-        )
         if pts_ms is None:
             pts_ms = int(round(frame_index / fps * 1000.0)) if fps > 0 else 0
 
@@ -883,12 +849,6 @@ class ALPRPipeline:
             estimated_color = estimate_plate_color(crop)
             state.plate_type = estimated_color
             state.plate_type_votes[estimated_color] += 1
-
-            vehicle = select_vehicle_for_plate(detection, vehicle_detections)
-            if vehicle is not None:
-                vehicle_type = map_vehicle_type(vehicle.class_name)
-                state.vehicle_type = vehicle_type
-                state.vehicle_votes[vehicle_type] += 1
 
             is_better = (
                 combined_confidence > state.best_confidence
@@ -1068,16 +1028,9 @@ class ALPRPipeline:
                 ),
             )
 
-            vehicle_votes: Counter = Counter()
             plate_type_votes: Counter = Counter()
             for state in member_states:
-                vehicle_votes.update(state.vehicle_votes)
                 plate_type_votes.update(state.plate_type_votes)
-            vehicle_type = (
-                vehicle_votes.most_common(1)[0][0]
-                if vehicle_votes
-                else best_state.vehicle_type
-            )
             plate_type = (
                 plate_type_votes.most_common(1)[0][0]
                 if plate_type_votes
@@ -1121,7 +1074,6 @@ class ALPRPipeline:
                     plate_display=format_plate(plate_number),
                     province=province_name(plate_number),
                     plate_type=plate_type,
-                    vehicle_type=vehicle_type,
                     confidence_score=confidence_score,
                     quality_score=quality,
                     crop_image_url=crop_reference,
@@ -1177,7 +1129,6 @@ class ALPRPipeline:
             "plate_display",
             "province",
             "plate_type",
-            "vehicle_type",
             "confidence_score",
             "quality_score",
             "pts_ms",

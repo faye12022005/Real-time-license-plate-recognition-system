@@ -27,7 +27,6 @@ def make_state(
     state.best_text = plate
     state.best_confidence = confidence
     state.best_quality = confidence
-    state.vehicle_votes["car"] = votes
     state.plate_type_votes["white"] = votes
     state.source = "hybrid"
     return state
@@ -241,7 +240,6 @@ def test_live_plate_annotations_cover_skipped_frames_without_stale_boxes(
     pipeline = make_pipeline()
     pipeline.stride = 2
     pipeline.tracker = IoUTracker()
-    pipeline.vehicle_detector = None
     plate = Detection(270, 12, 310, 31, 0.9, 0, "plate")
     detections = iter(([plate], [plate], [plate], []))
     readings = iter((

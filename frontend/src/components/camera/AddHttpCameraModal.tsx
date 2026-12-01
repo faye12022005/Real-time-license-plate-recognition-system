@@ -114,12 +114,15 @@ export function AddHttpCameraModal({
         camera_type: cameraType,
       });
 
+      const savedSource = String(
+        res.camera?.source || res.camera?.rtsp_url || cleanUrl
+      ).trim();
       const newDevice: CameraDevice = {
         id: res.camera?.id || `CAM-${Date.now()}`,
-        index: res.camera?.id || cleanUrl,
-        source: cleanUrl,
-        name: cleanName,
-        type: cleanUrl.toLowerCase().startsWith("http") ? "http" : "rtsp",
+        index: res.camera?.id || savedSource,
+        source: savedSource,
+        name: res.camera?.name || cleanName,
+        type: savedSource.toLowerCase().startsWith("http") ? "http" : "rtsp",
         width: testResult.width || 1920,
         height: testResult.height || 1080,
         fps: testResult.fps || 25,
@@ -127,6 +130,7 @@ export function AddHttpCameraModal({
         previewing: false,
         in_use: false,
         is_configured: true,
+        is_active: 1,
       };
 
       onCameraAdded(newDevice);

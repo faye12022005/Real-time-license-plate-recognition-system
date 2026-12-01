@@ -30,7 +30,6 @@ def make_record(record_id: str = "rec-1", plate: str = "51F88234") -> PlateRecor
         plate_display="51F-882.34",
         province="TP. Hồ Chí Minh",
         plate_type="white",
-        vehicle_type="car",
         confidence_score=0.9,
         quality_score=0.8,
         crop_image_url="crops/plate.jpg",

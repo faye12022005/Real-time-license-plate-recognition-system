@@ -19,8 +19,8 @@ import {
   Volume2,
   VolumeX,
 } from "lucide-react";
-import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
-import { PlateRecord, VehicleType } from "@/types";
+import { PlateBadge } from "@/components/shared/Badge";
+import { PlateRecord } from "@/types";
 
 // Dữ liệu mô phỏng vị trí Bounding Box các xe theo từng mốc thời gian (giây)
 interface SimulatedTrack {
@@ -30,7 +30,6 @@ interface SimulatedTrack {
   plate_number: string;
   plate_display: string;
   province: string;
-  vehicle_type: VehicleType;
   confidence: number;
   speed: number;
   crop_image_url: string;
@@ -46,7 +45,6 @@ const TIMELINE_TRACKS: SimulatedTrack[] = [
     plate_number: "51F88234",
     plate_display: "51F-882.34",
     province: "TP. Hồ Chí Minh",
-    vehicle_type: "car",
     confidence: 0.98,
     speed: 42.5,
     crop_image_url: "https://images.unsplash.com/photo-1549399542-7e3f8b79c341?w=360&q=80",
@@ -59,7 +57,6 @@ const TIMELINE_TRACKS: SimulatedTrack[] = [
     plate_number: "59P299811",
     plate_display: "59P2-998.11",
     province: "TP. Hồ Chí Minh",
-    vehicle_type: "motorcycle",
     confidence: 0.95,
     speed: 38.0,
     crop_image_url: "https://images.unsplash.com/photo-1558981806-ec527fa84c39?w=360&q=80",
@@ -72,7 +69,6 @@ const TIMELINE_TRACKS: SimulatedTrack[] = [
     plate_number: "29A12345",
     plate_display: "29A-123.45",
     province: "TP. Hà Nội",
-    vehicle_type: "car",
     confidence: 0.99,
     speed: 48.0,
     crop_image_url: "https://images.unsplash.com/photo-1503376780353-7e6692767b70?w=360&q=80",
@@ -85,7 +81,6 @@ const TIMELINE_TRACKS: SimulatedTrack[] = [
     plate_number: "43C67890",
     plate_display: "43C-678.90",
     province: "TP. Đà Nẵng",
-    vehicle_type: "truck",
     confidence: 0.94,
     speed: 52.0,
     crop_image_url: "https://images.unsplash.com/photo-1601584115197-04ecc0da31d7?w=360&q=80",
@@ -98,7 +93,6 @@ const TIMELINE_TRACKS: SimulatedTrack[] = [
     plate_number: "30H88888",
     plate_display: "30H-888.88",
     province: "TP. Hà Nội",
-    vehicle_type: "car",
     confidence: 0.99,
     speed: 60.5,
     crop_image_url: "https://images.unsplash.com/photo-1617814076367-b759c7d7e738?w=360&q=80",
@@ -111,7 +105,6 @@ const TIMELINE_TRACKS: SimulatedTrack[] = [
     plate_number: "51B55512",
     plate_display: "51B-555.12",
     province: "TP. Hồ Chí Minh",
-    vehicle_type: "bus",
     confidence: 0.96,
     speed: 45.0,
     crop_image_url: "https://images.unsplash.com/photo-1544620347-c4fd4a3d5957?w=360&q=80",
@@ -268,8 +261,7 @@ export function RealtimeVideoScanner() {
         plate_number: trk.plate_number,
         plate_display: trk.plate_display,
         province: trk.province,
-        plate_type: trk.vehicle_type === "truck" || trk.vehicle_type === "bus" ? "yellow" : "white",
-        vehicle_type: trk.vehicle_type,
+        plate_type: "white",
         confidence_score: trk.confidence,
         quality_score: 0.94,
         crop_image_url: trk.crop_image_url,
@@ -292,11 +284,8 @@ export function RealtimeVideoScanner() {
       const w = bw * width;
       const h = bh * height;
 
-      // Màu sắc theo loại xe
-      let boxColor = "#06b6d4"; // Cyan for car
-      if (trk.vehicle_type === "motorcycle") boxColor = "#10b981"; // Emerald
-      if (trk.vehicle_type === "bus") boxColor = "#f59e0b"; // Amber
-      if (trk.vehicle_type === "truck") boxColor = "#ec4899"; // Pink
+      // Màu khung nhận diện
+      const boxColor = "#06b6d4";
 
       // 1. Vẽ khung viền Bounding Box công nghệ
       ctx.strokeStyle = boxColor;
@@ -339,7 +328,7 @@ export function RealtimeVideoScanner() {
       ctx.stroke();
 
       // 3. Nhãn công nghệ phía trên BBox
-      const label = `${trk.vehicle_type.toUpperCase()} #${trk.id} | ${trk.plate_display} (${(
+      const label = `#${trk.id} | ${trk.plate_display} (${(
         trk.confidence * 100
       ).toFixed(0)}%)`;
       ctx.font = "bold 11px Inter, sans-serif";
@@ -658,7 +647,6 @@ export function RealtimeVideoScanner() {
                       <div className="space-y-0.5">
                         <div className="flex items-center gap-1.5">
                           <PlateBadge display={plate.plate_display} color={plate.plate_type} />
-                          <VehicleBadge type={plate.vehicle_type} />
                         </div>
                         <p className="text-[10px] text-content-muted font-medium flex items-center gap-1">
                           <Clock className="w-3 h-3 text-primary" />

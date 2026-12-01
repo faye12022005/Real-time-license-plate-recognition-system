@@ -17,6 +17,13 @@ from src.auth.repository import create_user
 
 TEST_DATABASE = os.getenv("ALPR_TEST_MYSQL_DATABASE", f"{MYSQL_DATABASE}_test")
 
+@pytest.fixture(autouse=True)
+def isolated_camera_store(monkeypatch, tmp_path):
+    """Keep test saves out of the real JSON camera mirror."""
+    from src.utils import camera_store
+
+    monkeypatch.setattr(camera_store, "CONFIG_FILE", tmp_path / "camera_config.json")
+
 
 def _clear_tables(database: str) -> None:
     with connection(database) as conn:

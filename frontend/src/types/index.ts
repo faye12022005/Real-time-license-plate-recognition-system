@@ -47,7 +47,6 @@ export interface PlateRecord {
   plate_display: string;       // Biển số hiển thị (VD: "51F-882.34")
   province: string;            // Tỉnh/Thành phố (VD: "TP. Hồ Chí Minh")
   plate_type: PlateColor;      // Màu biển ("white" | "yellow" | "blue" | "red")
-  vehicle_type: VehicleType;   // Loại phương tiện
   confidence_score: number;    // Độ tin cậy OCR (0.0 -> 1.0)
   quality_score: number;       // Điểm chất lượng hình ảnh
   crop_image_url: string;      // URL ảnh crop biển số
@@ -65,7 +64,6 @@ export interface PlateTraceSummary {
   plate_number: string;
   plate_display: string;
   province: string;
-  vehicle_type: VehicleType;
   plate_type: PlateColor;
   total_detections: number;    // Tổng số lần phát hiện
   distinct_videos: number;     // Số video khác nhau xuất hiện
@@ -128,6 +126,7 @@ export interface ParkingCamera {
   name: string;
   camera_type: CameraType;
   rtsp_url: string;
+  source?: string;
   location: string;
   resolution: string;
   fps_limit: number;
@@ -137,6 +136,24 @@ export interface ParkingCamera {
   last_heartbeat?: string;
   created_at: string;
   updated_at: string;
+  /** Có phiên AI đang chạy cho camera này hay không. */
+  in_use?: boolean;
+  /** starting | running | stopping — chỉ có khi camera đang chạy AI. */
+  runtime_status?: string | null;
+}
+
+export interface CameraConnectionResult {
+  connected: boolean;
+  message: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  normalized_url?: string;
+}
+
+/** POST /parking/cameras trả kèm kết quả kiểm tra luồng khi camera được bật. */
+export interface CameraSaveResult extends ParkingCamera {
+  connection?: CameraConnectionResult | null;
 }
 
 /** Payload thêm mới / cập nhật camera (POST /parking/cameras). */
@@ -160,6 +177,10 @@ export interface CameraConnectionTest {
   rtsp_url: string;
   connected: boolean;
   message: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  normalized_url?: string;
 }
 
 export interface ResidentVehicle {

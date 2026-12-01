@@ -55,36 +55,12 @@ def _env_model_path(name: str, default: Path) -> Path:
     return path if path.is_absolute() else PROJECT_ROOT / path
 
 
-VEHICLE_MODEL_PATH = _env_model_path(
-    "ALPR_VEHICLE_MODEL", MODELS_DIR / "vehicle_detector.pt"
-)
 PLATE_MODEL_PATH = _env_model_path("ALPR_PLATE_MODEL", MODELS_DIR / "plate_detector.pt")
 CHAR_MODEL_PATH = _env_model_path(
     "ALPR_CHAR_MODEL", MODELS_DIR / "plate_char_detector.pt"
 )
 
-VEHICLE_CLASSES = (
-    "bicycle",
-    "bus",
-    "car",
-    "motorbike",
-    "rickshaw",
-    "truck",
-    "van",
-)
-
-VEHICLE_TYPE_MAP = {
-    "bicycle": "motorcycle",
-    "bus": "bus",
-    "car": "car",
-    "motorbike": "motorcycle",
-    "rickshaw": "motorcycle",
-    "truck": "truck",
-    "van": "car",
-}
-
 PLATE_CONFIDENCE = float(os.getenv("ALPR_PLATE_CONF", "0.25"))
-VEHICLE_CONFIDENCE = float(os.getenv("ALPR_VEHICLE_CONF", "0.30"))
 CHAR_CONFIDENCE = float(os.getenv("ALPR_CHAR_CONF", "0.20"))
 IOU_THRESHOLD = float(os.getenv("ALPR_IOU", "0.50"))
 IMAGE_SIZE = int(os.getenv("ALPR_IMGSZ", "512"))
@@ -96,7 +72,6 @@ DETECTOR_IOU_THRESHOLD = IOU_THRESHOLD
 # "auto" resolves to CUDA, then Apple MPS, then CPU inside the detector.
 DETECTOR_DEVICE = os.getenv("ALPR_DEVICE", "auto")
 DETECTOR_HALF = _optional_env_flag("ALPR_HALF")
-ENABLE_VEHICLE_DETECTOR = _env_flag("ALPR_ENABLE_VEHICLE_DETECTOR", True)
 OCR_USE_GPU = _optional_env_flag("ALPR_OCR_GPU")
 PLATE_CROP_PADDING = 10
 

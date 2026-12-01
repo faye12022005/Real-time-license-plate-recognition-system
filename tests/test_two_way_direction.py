@@ -85,7 +85,6 @@ def _record(plate: str, dy: float, dx: float = 0.0, record_id: str | None = None
         plate_display=plate,
         province="Test",
         plate_type="white",
-        vehicle_type="car",
         confidence_score=0.95,
         quality_score=0.9,
         crop_image_url="/static/parking/twoway_crop.jpg",
@@ -188,3 +187,35 @@ def test_two_way_camera_configuration_is_persisted(context):
         "two_way_entry_sign": "diagonal",
     })
     assert resp.status_code == 422
+
+def test_live_camera_records_reach_parking_sessions(context, monkeypatch):
+    """Một record từ camera đang chạy phải đi qua lane DB tới phiên gửi xe."""
+    from api.camera_manager import CameraSession, CameraStartOptions
+
+    events: list[str] = []
+    monkeypatch.setattr(repo, "notify_realtime", lambda event, data=None: events.append(event))
+
+    resp = context.post("/api/v1/parking/cameras", json={
+        "id": "CAM-LIVE-01",
+        "name": "Cổng live",
+        "camera_type": "TWO_WAY",
+        "rtsp_url": "rtsp://two-way/live",
+        "parking_enabled": True,
+        "two_way_entry_sign": "down",
+    })
+    assert resp.status_code == 200, resp.text
+
+    session = CameraSession(CameraStartOptions(source="rtsp://two-way/live"))
+    session._on_records([_record("51F88234", dy=140)])
+
+    sessions = context.get("/api/v1/parking/sessions?plate=51F88234").json()
+    assert len(sessions) == 1
+    assert sessions[0]["status"] == "PARKED"
+    assert sessions[0]["entry_camera_id"] == "CAM-LIVE-01"
+    assert "parking_check_in" in events
+
+    session._on_records([_record("51F88234", dy=-150)])
+    detail = context.get(f"/api/v1/parking/sessions/{sessions[0]['id']}").json()
+    assert detail["exit_detected_at"] is not None
+    assert detail["exit_camera_id"] == "CAM-LIVE-01"
+    assert "parking_exit_detected" in events

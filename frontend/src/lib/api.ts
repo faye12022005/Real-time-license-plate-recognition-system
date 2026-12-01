@@ -7,6 +7,7 @@ import {
   ParkingCamera,
   CameraInput,
   CameraConnectionTest,
+  CameraSaveResult,
   ResidentVehicle,
   ParkingSession,
   ParkingDashboardStats,
@@ -275,7 +276,6 @@ export const alprApi = {
   // 5. Lấy danh sách biển số xe đã lưu trong Database
   getPlates: async (params?: {
     q?: string;
-    vehicle_type?: string;
     job_id?: string;
   }): Promise<PlateRecord[]> => {
     try {
@@ -433,8 +433,11 @@ export const alprApi = {
   },
 
   // 15. Thêm mới / cập nhật Camera (RTSP hoặc Webcam)
-  createOrUpdateCamera: async (payload: CameraInput): Promise<ParkingCamera> => {
-    const res = await apiClient.post<ParkingCamera>("/parking/cameras", payload);
+  createOrUpdateCamera: async (payload: CameraInput): Promise<CameraSaveResult> => {
+    // Backend xác minh luồng thật khi bật camera nên cần timeout dài hơn mặc định.
+    const res = await apiClient.post<CameraSaveResult>("/parking/cameras", payload, {
+      timeout: 60000,
+    });
     return res.data;
   },
 

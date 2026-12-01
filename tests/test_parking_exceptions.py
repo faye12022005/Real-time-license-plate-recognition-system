@@ -213,7 +213,6 @@ def test_record_camera_event_creates_unmatched_exit_exception(context):
         plate_display="99X-999.99",
         province="Test",
         plate_type="white",
-        vehicle_type="car",
         confidence_score=0.95,
         quality_score=0.9,
         crop_image_url="/static/parking/test_exit_crop.jpg",

@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { SafePlateImage } from "@/components/shared/SafePlateImage";
 import { PlateRecord } from "@/types";
-import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
+import { PlateBadge } from "@/components/shared/Badge";
 import { EmptyState } from "@/components/shared/EmptyState";
 import { ExternalLink, Clock, MapPin, Gauge, Database } from "lucide-react";
 
@@ -52,7 +52,6 @@ export function RecentPlatesBento({ plates }: { plates: PlateRecord[] }) {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
                     <PlateBadge display={plate.plate_display} color={plate.plate_type} />
-                    <VehicleBadge type={plate.vehicle_type} />
                   </div>
                   <div className="flex items-center gap-3 text-[11px] text-content-muted font-medium">
                     <span className="flex items-center gap-1">
