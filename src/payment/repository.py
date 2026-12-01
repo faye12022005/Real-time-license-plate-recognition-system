@@ -148,6 +148,8 @@ def delete_barrier_device(device_id: str) -> bool:
 # --- Payment Method CRUD ---
 
 def create_payment_method(method_data: dict[str, Any]) -> PaymentMethod:
+    if method_data.get("method_type") not in {"CASH", "QR_CODE", "CARD", "FREE"}:
+        raise ValueError("Phương thức thanh toán không được hỗ trợ.")
     conn = get_connection()
     try:
         method_id = f"PAY-{uuid.uuid4().hex[:10]}"
@@ -190,7 +192,7 @@ def list_payment_methods(limit: int = 100, offset: int = 0, is_active: Optional[
     conn = get_connection()
     try:
         with conn.cursor() as cursor:
-            sql = "SELECT * FROM `payment_methods` WHERE 1=1"
+            sql = "SELECT * FROM `payment_methods` WHERE method_type IN ('CASH', 'QR_CODE', 'CARD', 'FREE')"
             params = []
             if is_active is not None:
                 sql += " AND is_active = %s"

@@ -29,7 +29,6 @@ def context(monkeypatch, tmp_path):
         if hasattr(settings_store, name):
             monkeypatch.setattr(settings_store, name, folder)
     monkeypatch.setattr(settings_store, "SETTINGS_FILE", tmp_path / "settings.json")
-    monkeypatch.setattr(settings_store, "BACKUP_DIR", tmp_path / "backups")
 
     # Create test admin user and token
     user_id = f"USR-TEST-{uuid.uuid4().hex[:8]}"
@@ -131,7 +130,7 @@ def test_create_list_get_resolve_delete_exception(context):
 
     # 6. Xóa ngoại lệ đã từ chối
     resp = client.post("/api/v1/parking/exceptions", json={
-        "exception_type": "LOST_TICKET",
+        "exception_type": "MANUAL_CORRECTION",
         "plate_number": "30A99999",
         "plate_display": "30A-999.99",
         "direction": "EXIT",
@@ -197,7 +196,6 @@ def test_record_camera_event_creates_unmatched_exit_exception(context):
         entry_plate_crop_url="/static/parking/test_entry_crop.jpg",
         entry_camera_id="CAM-IN-TEST",
         entry_gate_name="Cổng Vào Test",
-        vehicle_type="car",
         confidence=0.98,
         notes="Test",
     )
@@ -255,7 +253,6 @@ def test_unreadable_plate_creates_exception(context, monkeypatch, tmp_path):
     resp = context.post("/api/v1/parking/check-in", json={
         "camera_id": "CAM-IN-UNREADABLE",
         "plate_number": None,
-        "vehicle_type": "motorcycle",
     })
     assert resp.status_code == 422, resp.text
     assert "Không nhận diện được biển số" in resp.json()["detail"]

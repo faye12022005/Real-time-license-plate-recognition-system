@@ -3,7 +3,6 @@
 // Chức năng: Upload Video -> Nhận diện Biển số (Database) -> Truy vết Biển số
 // =========================================================================
 
-export type VehicleType = "car" | "motorcycle" | "bus" | "truck";
 export type PlateColor = "white" | "yellow" | "blue" | "red";
 
 // 7 Trạng thái vòng đời của tác vụ xử lý video
@@ -116,7 +115,6 @@ export interface UploadQueueItem {
 // =========================================================================
 
 export type CameraType = "ENTRY" | "EXIT" | "TWO_WAY";
-export type ParkingTicketType = "RESIDENT" | "GUEST" | "STAFF";
 export type ParkingSessionStatus = "PARKED" | "COMPLETED" | "CANCELLED";
 
 export type CameraDirectionSign = "up" | "down" | "left" | "right";
@@ -183,30 +181,10 @@ export interface CameraConnectionTest {
   normalized_url?: string;
 }
 
-export interface ResidentVehicle {
-  id: string;
-  plate_number: string;
-  plate_display: string;
-  owner_name: string;
-  apartment_number: string;
-  phone_number?: string;
-  vehicle_type: VehicleType;
-  rfid_card_id?: string;
-  monthly_fee: number;
-  registered_at: string;
-  expiry_date: string;
-  status: "ACTIVE" | "EXPIRED" | "LOCKED";
-  notes?: string;
-  created_at: string;
-  updated_at: string;
-}
-
 export interface ParkingSession {
   id: string;
   plate_number: string;
   plate_display: string;
-  vehicle_type: VehicleType;
-  ticket_type: ParkingTicketType;
   status: ParkingSessionStatus;
 
   // Lượt vào (Entry)
@@ -234,13 +212,10 @@ export interface ParkingSession {
   exit_video_pts_ms?: number | null;
   is_plate_matched?: number;      // 1 = Trùng khớp, 0 = Lệch biển số
 
-  // Cư dân & Cước phí
-  resident_id?: string;
-  apartment_number?: string;
-  resident_name?: string;
+  // Cước phí
   duration_minutes: number;
   parking_fee: number;
-  payment_status: "PAID" | "FREE_RESIDENT" | "UNPAID";
+  payment_status: "PAID" | "UNPAID";
   notes?: string;
   created_at: string;
   updated_at: string;
@@ -248,17 +223,11 @@ export interface ParkingSession {
 
 export interface ParkingDashboardStats {
   currently_parked: number;
-  resident_parked: number;
-  guest_parked: number;
   entries_today: number;
   exits_today: number;
   revenue_today_vnd: number;
-  total_registered_residents: number;
   total_cameras: number;
   active_cameras: number;
-  overstay_alert_days?: number;
-  overstay_count?: number;
-  overstay_sessions?: ParkingSession[];
   recent_sessions: ParkingSession[];
 }
 
@@ -314,30 +283,6 @@ export interface TrainRequestInput {
 // CẤU HÌNH HỆ THỐNG (System Settings)
 // =========================================================================
 
-export interface ParkingTariffSettings {
-  motorcycle_day: number;
-  motorcycle_night: number;
-  car_first_2h: number;
-  car_extra_hour: number;
-  bicycle_day: number;
-  bicycle_night: number;
-  electric_day: number;
-  electric_night: number;
-}
-
-export interface ParkingCapacitySettings {
-  car: number;
-  motorcycle: number;
-}
-
-export interface ParkingSettings {
-  tariff: ParkingTariffSettings;
-  day_start: string;
-  night_start: string;
-  grace_period_minutes: number;
-  max_capacity: ParkingCapacitySettings;
-}
-
 export interface AISettings {
   auto_open_enabled: boolean;
   auto_open_min_confidence: number;
@@ -347,31 +292,15 @@ export interface AISettings {
   evidence_mode: "crop" | "full" | "both";
 }
 
-export interface SecuritySettings {
-  blacklist_plates: string[];
-  mismatch_alert: boolean;
-  vehicle_type_mismatch_alert: boolean;
-  overstay_alert_days: number;
-}
-
 export interface StorageSettings {
   auto_cleanup_enabled: boolean;
   video_retention_days: number;
   crop_retention_days: number;
 }
 
-export interface BuildingSettings {
-  name: string;
-  hotline: string;
-  shift_name: string;
-}
-
 export interface SystemSettings {
-  parking: ParkingSettings;
   ai: AISettings;
-  security: SecuritySettings;
   storage: StorageSettings;
-  building: BuildingSettings;
 }
 
 export interface StorageFolderUsage {
@@ -418,22 +347,6 @@ export interface CleanupResult {
   }>;
 }
 
-export interface DatabaseStatus {
-  connected: boolean;
-  engine?: string;
-  host?: string;
-  port?: number;
-  database?: string;
-  database_path?: string;
-  user?: string;
-  server_version?: string;
-  latency_ms?: number;
-  tables?: Record<string, number>;
-  total_records?: number;
-  message?: string;
-  error?: string;
-}
-
 // =========================================================================
 // HÀNG CHỜ XỬ LÝ NGOẠI LỆ BÃI XE (Parking Exception Queue)
 // =========================================================================
@@ -442,7 +355,6 @@ export type ExceptionType =
   | "UNREADABLE_PLATE"
   | "MULTIPLE_MATCHES"
   | "EXIT_WITHOUT_ENTRY"
-  | "LOST_TICKET"
   | "PLATE_MISMATCH"
   | "MANUAL_CORRECTION"
   | "DIRECTION_UNKNOWN";
@@ -509,20 +421,16 @@ export interface ShiftReport {
   window: { started_at: string; ended_at: string };
   entries: {
     count: number;
-    resident: number;
-    guest: number;
     by_gate: ShiftGateCount[];
   };
   exits: {
     count: number;
-    resident: number;
-    guest: number;
     by_gate: ShiftGateCount[];
   };
   revenue: {
     paid_vnd: number;
     paid_count: number;
-    free_resident_count: number;
+    free_count: number;
     unpaid_count: number;
     plate_mismatch_count: number;
   };

@@ -27,7 +27,6 @@ def context(monkeypatch, tmp_path):
         if hasattr(settings_store, name):
             monkeypatch.setattr(settings_store, name, folder)
     monkeypatch.setattr(settings_store, "SETTINGS_FILE", tmp_path / "settings.json")
-    monkeypatch.setattr(settings_store, "BACKUP_DIR", tmp_path / "backups")
 
     # Create test admin user and token
     user_id = f"USR-TEST-{uuid.uuid4().hex[:8]}"
@@ -187,7 +186,6 @@ def test_payment_process_cash(context):
     session = check_in_vehicle(
         plate_number="51F99999",
         entry_snapshot_url="/static/test/entry.jpg",
-        vehicle_type="car",
         confidence=0.95,
     )
     session_id = session["id"]
@@ -242,7 +240,6 @@ def test_payment_qr_mock(context):
     session = check_in_vehicle(
         plate_number="51F88888",
         entry_snapshot_url="/static/test/entry.jpg",
-        vehicle_type="car",
         confidence=0.95,
     )
     session_id = session["id"]
@@ -289,7 +286,6 @@ def test_reconcile_payments(context):
         session = check_in_vehicle(
             plate_number=plate,
             entry_snapshot_url="/static/test/entry.jpg",
-            vehicle_type="car",
             confidence=0.95,
         )
         session_id = session["id"]

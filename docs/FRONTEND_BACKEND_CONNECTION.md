@@ -32,8 +32,11 @@ máy chạy backend thay cho `localhost`.
 
 ## Hợp đồng đang dùng
 
-- REST: `/api/v1/analytics`, `/api/v1/videos`, `/api/v1/plates`,
-  `/api/v1/parking`, `/api/v1/settings`.
+- REST gồm `/api/v1/analytics`, `/api/v1/videos`, `/api/v1/plates`,
+  `/api/v1/parking`, `/api/v1/settings`, `/api/v1/auth`, `/api/v1/payment`.
+- Camera trực tiếp, trạng thái phiên và tua HLS dùng `/api/cameras/*`.
+- Cấu hình hệ thống gồm AI & Barie và Lưu trữ. Lượt xe đối chiếu theo biển số,
+  thời điểm và cổng. API nghiệp vụ cần token Bearer theo quyền người dùng.
 - WebSocket: `/ws` hoặc `/api/v1/ws`; nhận `handshake`, gửi `ping` → nhận `pong`.
 - Sự kiện video: `video_job_created`, `video_job_updated` (có `job_id`),
   `plate_detected`, `video_job_deleted`, `kpis_updated`.

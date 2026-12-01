@@ -40,7 +40,6 @@ def context(monkeypatch, tmp_path):
         if hasattr(settings_store, name):
             monkeypatch.setattr(settings_store, name, folder)
     monkeypatch.setattr(settings_store, "SETTINGS_FILE", tmp_path / "settings.json")
-    monkeypatch.setattr(settings_store, "BACKUP_DIR", tmp_path / "backups")
 
     # Create test admin user and token
     user_id = f"USR-TEST-{uuid.uuid4().hex[:8]}"
@@ -91,6 +90,11 @@ def manifest():
         pytest.skip("Chưa có bộ dữ liệu kiểm thử; chạy scripts/generate_test_dataset.py trước.")
     data = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     assert data["videos"], "Manifest không có video nào"
+    # Existing generated clips retain their filenames when scenario names change.
+    for video in data["videos"]:
+        for key in ("scenario", "pair"):
+            if isinstance(video.get(key), str):
+                video[key] = video[key].replace("resident", "first_car").replace("guest", "second_car")
     return data
 
 
@@ -142,8 +146,8 @@ def test_manifest_has_complete_pairs_and_evidence_files(manifest):
     scenarios = {video["scenario"]: video for video in manifest["videos"]}
 
     for entry, exit_ in (
-        ("resident_entry", "resident_exit"),
-        ("guest_entry", "guest_exit"),
+        ("first_car_entry", "first_car_exit"),
+        ("second_car_entry", "second_car_exit"),
         ("plate_mismatch_entry", "plate_mismatch_exit"),
     ):
         assert scenarios[entry]["pair"] == scenarios[exit_]["pair"]
@@ -167,15 +171,6 @@ def test_replay_entry_exit_pairs_with_fee_and_evidence(context, manifest, monkey
     _patch_connector(monkeypatch)
     _seed_cameras(client)
 
-    resident = _scenario(manifest, "resident_entry")
-    resp = client.post("/api/v1/parking/residents", json={
-        "plate_number": resident["plate"],
-        "owner_name": resident["resident"]["owner_name"],
-        "apartment_number": resident["resident"]["apartment_number"],
-        "vehicle_type": "car",
-    })
-    assert resp.status_code == 200, resp.text
-
     sessions_by_pair: dict[str, dict] = {}
 
     for video in manifest["videos"]:
@@ -187,7 +182,6 @@ def test_replay_entry_exit_pairs_with_fee_and_evidence(context, manifest, monkey
             resp = client.post("/api/v1/parking/check-in", json={
                 "camera_id": video["camera"],
                 "plate_number": video["plate"],
-                "vehicle_type": "car",
                 "notes": f"dataset:{video['scenario']}",
             })
             assert resp.status_code == 200, resp.text
@@ -197,10 +191,7 @@ def test_replay_entry_exit_pairs_with_fee_and_evidence(context, manifest, monkey
             assert session["entry_snapshot_url"]
             sessions_by_pair[pair] = session
 
-            if video["scenario"] == "resident_entry":
-                assert session["ticket_type"] == "RESIDENT"
-            else:
-                assert session["ticket_type"] == "GUEST"
+            assert "ticket_type" not in session
 
         else:
             entry_session = sessions_by_pair[pair]
@@ -208,7 +199,6 @@ def test_replay_entry_exit_pairs_with_fee_and_evidence(context, manifest, monkey
                 "camera_id": video["camera"],
                 "plate_number": video["plate"],
                 "session_id": entry_session["id"],
-                "vehicle_type": "car",
                 "notes": f"dataset:{video['scenario']}",
             })
             assert resp.status_code == 200, resp.text
@@ -250,8 +240,8 @@ def test_replay_entry_exit_pairs_with_fee_and_evidence(context, manifest, monkey
             else:
                 assert session["is_plate_matched"] == 1
 
-            if video["scenario"] == "resident_exit":
-                assert session["payment_status"] == "FREE_RESIDENT"
+            if video["scenario"] == "first_car_exit":
+                assert session["payment_status"] == "PAID"
                 assert session["parking_fee"] == 0
             else:
                 assert session["payment_status"] == "PAID"
@@ -269,7 +259,6 @@ def test_duplicate_recognition_does_not_open_second_session(context, manifest, m
         resp = client.post("/api/v1/parking/check-in", json={
             "camera_id": duplicate["camera"],
             "plate_number": duplicate["plate"],
-            "vehicle_type": "car",
         })
         assert resp.status_code == 200, resp.text
         session_ids.append(resp.json()["data"]["id"])

@@ -3,30 +3,21 @@
 import csv
 import datetime
 import io
-from pathlib import Path
 from typing import List, Optional
 import cv2  # type: ignore
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from fastapi.responses import StreamingResponse
 import numpy as np  # type: ignore
-try:
-    import openpyxl
-    from openpyxl.styles import Font, PatternFill, Alignment
-    from openpyxl.utils import get_column_letter
-except ImportError:  # pragma: no cover
-    openpyxl = None
 from pydantic import BaseModel, Field
 
 from api.camera_recordings import get_camera_recording
 from api.parking_lane import parking_source_key
 from config.settings import PARKING_DIR
-from src.auth.dependencies import get_current_user, get_optional_user, require_guard_or_admin, require_admin
+from src.auth.dependencies import get_current_user, get_optional_user, require_guard_or_admin
 from src.database.repository import (
     confirm_camera_exit,
     create_parking_exception_wrapper,
     create_shift_handover,
     delete_parking_exception_wrapper,
-    delete_resident_vehicle,
     dismiss_camera_exit,
     exception_kpis,
     get_camera,
@@ -36,13 +27,11 @@ from src.database.repository import (
     get_shift_handover,
     list_parking_exceptions_wrapper,
     list_parking_sessions,
-    list_residents,
     list_shift_handovers,
     notify_realtime,
     parking_shift_report,
     resolve_parking_exception_wrapper,
     upsert_camera,
-    upsert_resident_vehicle,
 )
 from src.pipeline.camera_connector import CameraConnector
 from src.utils.camera_store import (
@@ -82,33 +71,15 @@ class CameraCreateUpdate(BaseModel):
     )
 
 
-class ResidentVehicleCreate(BaseModel):
-    id: Optional[str] = Field(None, description="Mã định danh cư dân", examples=["RES-001"])
-    plate_number: str = Field(..., description="Biển số xe (VD: 51F-882.34)", examples=["51F-882.34"])
-    plate_display: Optional[str] = Field(None, description="Biển số hiển thị", examples=["51F-882.34"])
-    owner_name: str = Field(..., description="Họ tên cư dân chủ hộ", examples=["Trần Minh Đức"])
-    apartment_number: str = Field(..., description="Số căn hộ", examples=["A12.05 - Tòa Sapphire"])
-    phone_number: Optional[str] = Field("", description="Số điện thoại", examples=["0908123456"])
-    vehicle_type: str = Field("car", description="Loại xe: car | motorcycle | electric_bike", examples=["car"])
-    rfid_card_id: Optional[str] = Field(None, description="Mã thẻ từ RFID", examples=["RFID-987654"])
-    monthly_fee: int = Field(1200000, description="Phí gửi xe hàng tháng (VNĐ)", examples=[1200000])
-    registered_at: Optional[str] = Field(None, description="Ngày bắt đầu", examples=["2025-01-01"])
-    expiry_date: Optional[str] = Field("2029-12-31", description="Ngày hết hạn vé tháng", examples=["2029-12-31"])
-    status: str = Field("ACTIVE", description="ACTIVE | EXPIRED | LOCKED", examples=["ACTIVE"])
-    notes: Optional[str] = Field("Cư dân chính chủ", description="Ghi chú", examples=["Cư dân chính chủ"])
-
-
 class CheckInPayload(BaseModel):
     camera_id: str = Field("CAM-IN-01", description="Mã camera cổng vào", examples=["CAM-IN-01"])
     plate_number: Optional[str] = Field("51F-882.34", description="Biển số xe cần check-in", examples=["51F-882.34"])
-    vehicle_type: str = Field("car", description="Loại phương tiện: car | motorcycle", examples=["car"])
     notes: Optional[str] = Field("Xe vào bãi", description="Ghi chú thêm", examples=["Xe vào bãi"])
 
 
 class CheckOutPayload(BaseModel):
     camera_id: str = Field("CAM-OUT-01", description="Mã camera cổng ra", examples=["CAM-OUT-01"])
     plate_number: Optional[str] = Field("51F-882.34", description="Biển số xe cần check-out", examples=["51F-882.34"])
-    vehicle_type: Optional[str] = Field(None, description="Loại phương tiện ghi nhận lúc ra (tùy chọn)", examples=["car"])
     session_id: Optional[str] = Field(None, description="Mã phiên gửi xe (tùy chọn)", examples=[None])
     notes: Optional[str] = Field("Xe ra bình thường", description="Ghi chú xuất bãi", examples=["Xe ra bình thường"])
 
@@ -361,206 +332,6 @@ def get_camera_snapshot(
 
 
 # ==============================================================================
-# 2. RESIDENT VEHICLES ENDPOINTS (Quản lý xe cư dân chung cư)
-# ==============================================================================
-
-@router.get("/residents")
-def get_residents(
-    q: Optional[str] = Query(None, description="Tìm theo biển số, họ tên chủ xe, hoặc căn hộ"),
-    apartment: Optional[str] = Query(None, description="Lọc theo căn hộ (VD: A12.05)"),
-    status: Optional[str] = Query(None, description="ACTIVE | EXPIRED | LOCKED"),
-    current_user=Depends(get_current_user),
-):
-    """Danh sách biển số xe cư dân đăng ký vé tháng tại chung cư."""
-    return list_residents(q=q, apartment=apartment, status=status)
-
-
-@router.post("/residents")
-def register_resident_vehicle(
-    payload: ResidentVehicleCreate,
-    current_user=Depends(require_guard_or_admin),
-):
-    """Đăng ký mới hoặc gia hạn vé xe cư dân cho căn hộ."""
-    return upsert_resident_vehicle(payload.model_dump())
-
-
-@router.delete("/residents/{resident_id}")
-def unregister_resident_vehicle(
-    resident_id: str,
-    current_user=Depends(require_guard_or_admin),
-):
-    """Xóa thông tin đăng ký xe của cư dân."""
-    success = delete_resident_vehicle(resident_id)
-    if not success:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bản ghi xe cư dân")
-    return {"status": "success", "message": "Đã xóa xe cư dân khỏi hệ thống"}
-
-
-# ==============================================================================
-# 2b. RESIDENT VEHICLES EXCEL IMPORT / EXPORT / TEMPLATE
-# ==============================================================================
-
-RESIDENT_TEMPLATE_HEADERS = [
-    "plate_number",
-    "owner_name",
-    "apartment_number",
-    "phone_number",
-    "vehicle_type",
-    "rfid_card_id",
-    "monthly_fee",
-    "expiry_date",
-    "status",
-    "notes",
-]
-
-RESIDENT_TEMPLATE_SAMPLE = {
-    "plate_number": "51F-882.34",
-    "owner_name": "Trần Minh Đức",
-    "apartment_number": "A12.05 - Tòa Sapphire",
-    "phone_number": "0908123456",
-    "vehicle_type": "car",
-    "rfid_card_id": "RFID-987654",
-    "monthly_fee": 1200000,
-    "expiry_date": "2029-12-31",
-    "status": "ACTIVE",
-    "notes": "Cư dân chính chủ",
-}
-
-
-def _build_resident_workbook(rows: list[dict]) -> "openpyxl.Workbook":
-    if openpyxl is None:
-        raise HTTPException(status_code=500, detail="Thiếu thư viện openpyxl trên server")
-    wb = openpyxl.Workbook()
-    ws = wb.active
-    ws.title = "Resident Vehicles"
-
-    header_fill = PatternFill("solid", fgColor="1D4ED8")
-    header_font = Font(bold=True, color="FFFFFF")
-    for col_idx, header in enumerate(RESIDENT_TEMPLATE_HEADERS, start=1):
-        cell = ws.cell(row=1, column=col_idx, value=header)
-        cell.fill = header_fill
-        cell.font = header_font
-        cell.alignment = Alignment(horizontal="center", vertical="center")
-
-    for r_idx, row in enumerate(rows, start=2):
-        for col_idx, header in enumerate(RESIDENT_TEMPLATE_HEADERS, start=1):
-            ws.cell(row=r_idx, column=col_idx, value=row.get(header))
-
-    for col_idx, header in enumerate(RESIDENT_TEMPLATE_HEADERS, start=1):
-        ws.column_dimensions[get_column_letter(col_idx)].width = max(14, len(header) + 4)
-
-    ws.freeze_panes = "A2"
-    return wb
-
-
-@router.get("/residents/template")
-def download_resident_template(current_user=Depends(get_current_user)):
-    """Tải file Excel mẫu để nhập danh sách xe cư dân."""
-    wb = _build_resident_workbook([RESIDENT_TEMPLATE_SAMPLE])
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="resident_vehicles_template.xlsx"'},
-    )
-
-
-@router.get("/residents/export")
-def export_residents(current_user=Depends(require_guard_or_admin)):
-    """Xuất toàn bộ danh sách xe cư dân ra file Excel."""
-    rows = list_residents()
-    data = []
-    for r in rows:
-        data.append({h: r.get(h) for h in RESIDENT_TEMPLATE_HEADERS})
-    wb = _build_resident_workbook(data)
-    buf = io.BytesIO()
-    wb.save(buf)
-    buf.seek(0)
-    return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": 'attachment; filename="resident_vehicles.xlsx"'},
-    )
-
-
-@router.post("/residents/import")
-async def import_residents(
-    file: UploadFile = File(...),
-    current_user=Depends(require_guard_or_admin),
-):
-    """Nhập danh sách xe cư dân từ file Excel (.xlsx)."""
-    if openpyxl is None:
-        raise HTTPException(status_code=500, detail="Thiếu thư viện openpyxl trên server")
-    if not file.filename or not file.filename.lower().endswith(".xlsx"):
-        raise HTTPException(status_code=400, detail="Chỉ hỗ trợ file .xlsx")
-
-    content = await file.read()
-    try:
-        wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
-    except Exception as exc:  # noqa: BLE001
-        raise HTTPException(status_code=400, detail=f"Không đọc được file Excel: {exc}")
-
-    ws = wb.active
-    if ws is None or ws.max_row < 2:
-        raise HTTPException(status_code=400, detail="File Excel trống hoặc thiếu dữ liệu")
-
-    header = [str(c.value).strip() if c.value is not None else "" for c in ws[1]]
-    col_index = {name: idx for idx, name in enumerate(header)}
-
-    required = ["plate_number", "owner_name", "apartment_number"]
-    for req_col in required:
-        if req_col not in col_index:
-            raise HTTPException(status_code=400, detail=f"Thiếu cột bắt buộc: {req_col}")
-
-    imported = 0
-    skipped = 0
-    errors: list[str] = []
-    for row_num in range(2, ws.max_row + 1):
-        def cell(name: str):
-            idx = col_index.get(name)
-            if idx is None:
-                return None
-            return ws.cell(row=row_num, column=idx + 1).value
-
-        plate = cell("plate_number")
-        owner = cell("owner_name")
-        apartment = cell("apartment_number")
-        if plate is None and owner is None and apartment is None:
-            continue  # empty row
-        if not plate or not owner or not apartment:
-            skipped += 1
-            errors.append(f"Dòng {row_num}: thiếu plate_number/owner_name/apartment_number")
-            continue
-        try:
-            data = {
-                "plate_number": str(plate).strip(),
-                "owner_name": str(owner).strip(),
-                "apartment_number": str(apartment).strip(),
-                "phone_number": (str(cell("phone_number")).strip() if cell("phone_number") is not None else ""),
-                "vehicle_type": (str(cell("vehicle_type")).strip() if cell("vehicle_type") is not None else "car"),
-                "rfid_card_id": (str(cell("rfid_card_id")).strip() if cell("rfid_card_id") is not None else None),
-                "monthly_fee": int(cell("monthly_fee")) if cell("monthly_fee") is not None else 1200000,
-                "expiry_date": (str(cell("expiry_date")).strip() if cell("expiry_date") is not None else "2029-12-31"),
-                "status": (str(cell("status")).strip().upper() if cell("status") is not None else "ACTIVE"),
-                "notes": (str(cell("notes")).strip() if cell("notes") is not None else ""),
-            }
-            upsert_resident_vehicle(data)
-            imported += 1
-        except Exception as exc:  # noqa: BLE001
-            skipped += 1
-            errors.append(f"Dòng {row_num}: {exc}")
-
-    return {
-        "status": "success",
-        "imported": imported,
-        "skipped": skipped,
-        "errors": errors[:20],
-    }
-
-
-# ==============================================================================
 # 3. PARKING SESSIONS & VEHICLE ENTRY / EXIT (Luồng xe vào / xe ra)
 # ==============================================================================
 
@@ -574,8 +345,6 @@ def get_parking_stats(current_user=Depends(get_current_user)):
 def get_parking_sessions(
     status: Optional[str] = Query(None, description="PARKED (đang trong bãi) | COMPLETED (đã ra)"),
     plate: Optional[str] = Query(None, description="Tìm theo biển số xe"),
-    ticket_type: Optional[str] = Query(None, description="RESIDENT | GUEST"),
-    apartment: Optional[str] = Query(None, description="Lọc theo căn hộ"),
     limit: int = Query(100, ge=1, le=500),
     current_user=Depends(get_current_user),
 ):
@@ -583,8 +352,6 @@ def get_parking_sessions(
     return list_parking_sessions(
         status=status,
         plate=plate,
-        ticket_type=ticket_type,
-        apartment=apartment,
         limit=limit,
     )
 
@@ -643,14 +410,13 @@ def check_in_by_trigger(
     """Ghi nhận xe đi vào bãi qua tín hiệu trigger / kết nối camera.
 
     Hệ thống chụp 1 tấm ảnh từ camera làn vào, nhận dạng biển số,
-    lưu ảnh và thời gian xe vào, đối chiếu căn hộ cư dân.
+    lưu ảnh, biển số và thời gian xe vào.
     """
     try:
         session = connector.process_camera_entry(
             camera_id=payload.camera_id,
             fallback_plate=payload.plate_number,
             notes=payload.notes,
-            vehicle_type=payload.vehicle_type,
         )
         return {
             "status": "success",
@@ -667,7 +433,6 @@ def check_in_by_trigger(
 async def check_in_by_image_upload(
     camera_id: str = Form("CAM-IN-01"),
     plate_number: Optional[str] = Form(None),
-    vehicle_type: str = Form("car"),
     notes: Optional[str] = Form(None),
     file: UploadFile = File(...),
     current_user=Depends(require_guard_or_admin),
@@ -686,7 +451,6 @@ async def check_in_by_image_upload(
             frame=frame,
             fallback_plate=plate_number,
             notes=notes or f"Tải lên từ thiết bị: {file.filename}",
-            vehicle_type=vehicle_type,
         )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
@@ -710,7 +474,6 @@ def check_out_by_trigger(payload: CheckOutPayload):
             fallback_plate=payload.plate_number,
             session_id=payload.session_id,
             notes=payload.notes,
-            vehicle_type=payload.vehicle_type,
         )
         return {
             "status": "success",
@@ -727,7 +490,6 @@ def check_out_by_trigger(payload: CheckOutPayload):
 async def check_out_by_image_upload(
     camera_id: str = Form("CAM-OUT-01"),
     plate_number: Optional[str] = Form(None),
-    vehicle_type: Optional[str] = Form(None),
     session_id: Optional[str] = Form(None),
     notes: Optional[str] = Form(None),
     file: UploadFile = File(...),
@@ -748,7 +510,6 @@ async def check_out_by_image_upload(
             fallback_plate=plate_number,
             session_id=session_id,
             notes=notes or f"Tải lên lúc ra: {file.filename}",
-            vehicle_type=vehicle_type,
         )
         return {
             "status": "success",
@@ -761,13 +522,6 @@ async def check_out_by_image_upload(
         raise HTTPException(status_code=500, detail=f"Lỗi khi xử lý xe ra bãi: {str(e)}")
 
 
-@router.get("/database/status")
-def get_database_connection_status(current_user=Depends(require_admin)):
-    """Kiểm tra trạng thái kết nối trực tiếp tới SQL Server / MySQL trong src và thống kê số lượng dữ liệu các bảng."""
-    from src.database.connection import check_db_status
-    return check_db_status()
-
-
 # ==============================================================================
 # 4. PARKING EXCEPTION QUEUE (Hàng chờ xử lý ngoại lệ bảo vệ)
 # ==============================================================================
@@ -775,7 +529,7 @@ def get_database_connection_status(current_user=Depends(require_admin)):
 class ParkingExceptionCreate(BaseModel):
     exception_type: str = Field(
         "UNREADABLE_PLATE",
-        description="Loại ngoại lệ: UNREADABLE_PLATE | MULTIPLE_MATCHES | EXIT_WITHOUT_ENTRY | LOST_TICKET | PLATE_MISMATCH | MANUAL_CORRECTION",
+        description="Loại ngoại lệ: UNREADABLE_PLATE | MULTIPLE_MATCHES | EXIT_WITHOUT_ENTRY | PLATE_MISMATCH | MANUAL_CORRECTION",
         examples=["EXIT_WITHOUT_ENTRY"],
     )
     plate_number: str = Field(..., description="Biển số gốc phát hiện", examples=["51F12345"])
@@ -918,16 +672,12 @@ def export_shift_report(
     writer.writerow([])
     writer.writerow(["Chỉ số", "Giá trị"])
     writer.writerow(["Lượt vào", report["entries"]["count"]])
-    writer.writerow(["  - Cư dân", report["entries"]["resident"]])
-    writer.writerow(["  - Khách", report["entries"]["guest"]])
     writer.writerow(["Lượt ra", report["exits"]["count"]])
-    writer.writerow(["  - Cư dân", report["exits"]["resident"]])
-    writer.writerow(["  - Khách", report["exits"]["guest"]])
     writer.writerow(["Xe còn trong bãi", report["open_count"]])
     writer.writerow(["Doanh thu đã thu (VNĐ)", report["revenue"]["paid_vnd"]])
     writer.writerow(["Số lượt đã thu", report["revenue"]["paid_count"]])
-    writer.writerow(["Lượt cư dân miễn phí", report["revenue"]["free_resident_count"]])
-    writer.writerow(["Lượt khách chưa thu", report["revenue"]["unpaid_count"]])
+    writer.writerow(["Lượt miễn phí", report["revenue"]["free_count"]])
+    writer.writerow(["Lượt chưa thu", report["revenue"]["unpaid_count"]])
     writer.writerow(["Lượt lệch biển vào/ra", report["revenue"]["plate_mismatch_count"]])
     writer.writerow(["Ngoại lệ đang chờ", report["exceptions"]["pending"]])
     writer.writerow([])
@@ -939,11 +689,11 @@ def export_shift_report(
     for gate in report["exits"]["by_gate"]:
         writer.writerow([gate["gate_name"], gate["count"]])
     writer.writerow([])
-    writer.writerow(["Xe còn mở", "Biển số", "Giờ vào", "Loại vé", "Cổng vào"])
+    writer.writerow(["Xe còn mở", "Biển số", "Giờ vào", "Cổng vào"])
     for session in report["open_sessions"]:
         writer.writerow([
             session["id"], session["plate_display"], session["entry_time"],
-            session["ticket_type"], session.get("entry_gate_name") or "",
+            session.get("entry_gate_name") or "",
         ])
 
     filename = f"shift_report_{window['started_at'][:10]}_{window['ended_at'][:10]}.csv"

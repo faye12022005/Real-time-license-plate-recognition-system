@@ -5,7 +5,6 @@ import { DashboardKPIs, PlateRecord } from "@/types";
 import { alprApi } from "@/lib/api";
 import { useRealtimeEvent } from "@/lib/useRealtime";
 import { KpiCards } from "@/components/dashboard/KpiCards";
-import { ParkingCapacityBanner } from "@/components/dashboard/ParkingCapacityBanner";
 import { QuickTraceBento } from "@/components/dashboard/QuickTraceBento";
 import { RecentPlatesBento } from "@/components/dashboard/RecentPlatesBento";
 
@@ -83,9 +82,6 @@ export function DashboardLiveView({ initialKpis, initialPlates }: DashboardLiveV
           </div>
         </div>
       </header>
-
-      {/* 0. Cảnh báo sức chứa bãi xe (Cấu hình tại /settings) */}
-      <ParkingCapacityBanner />
 
       {/* 1. Thống kê KPI Metric Cards */}
       <KpiCards kpis={kpis} />

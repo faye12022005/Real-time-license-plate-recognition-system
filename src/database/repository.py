@@ -21,6 +21,8 @@ from src.database.dedup import (
 )
 from src.models import PlateRecord, VideoJob
 from src.utils.plate_validator import canonicalize_plate, format_plate, is_valid_plate, province_name
+from src.utils.gate_automation import apply_gate_automation
+from src.utils.settings_store import load_settings
 
 UPSERT_JOB_SQL = """
 INSERT INTO `jobs` (
@@ -542,91 +544,12 @@ def delete_camera(camera_id: str) -> bool:
             return cursor.rowcount > 0
 
 
-def list_residents(
-    q: Optional[str] = None,
-    apartment: Optional[str] = None,
-    status: Optional[str] = None,
-    apartment_query: Optional[str] = None,
-    plate_query: Optional[str] = None,
-) -> list[dict[str, Any]]:
-    clauses: list[str] = []
-    params: list[Any] = []
-    if q:
-        clauses.append(
-            "(`plate_number` LIKE %s OR `plate_display` LIKE %s "
-            "OR `owner_name` LIKE %s OR `apartment_number` LIKE %s)"
-        )
-        like = f"%{q}%"
-        params.extend([like, like, like, like])
-    apartment = apartment or apartment_query
-    if apartment:
-        clauses.append("`apartment_number` LIKE %s")
-        params.append(f"%{apartment}%")
-    if plate_query:
-        clauses.append("(`plate_number` LIKE %s OR `plate_display` LIKE %s)")
-        params.extend([f"%{plate_query}%", f"%{plate_query}%"])
-    if status and status != "ALL":
-        clauses.append("`status` = %s")
-        params.append(status)
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    with connection() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute(f"SELECT * FROM `resident_vehicles` {where} ORDER BY `created_at` DESC", params)
-            return [dict(r) for r in cursor.fetchall()]
-
-
-def upsert_resident_vehicle(data: dict[str, Any]) -> dict[str, Any]:
-    data = dict(data)
-    plate_norm = canonicalize_plate(data.get("plate_number") or "")
-    if plate_norm:
-        data["plate_number"] = plate_norm
-        if not data.get("plate_display"):
-            data["plate_display"] = format_plate(plate_norm)
-    if not data.get("id"):
-        data["id"] = f"RES-{uuid.uuid4().hex[:8].upper()}"
-    now = datetime.now().isoformat()
-    if not data.get("created_at"):
-        data["created_at"] = now
-    data["updated_at"] = now
-    fields = [
-        "id", "plate_number", "plate_display", "owner_name", "apartment_number",
-        "phone_number", "vehicle_type", "rfid_card_id", "monthly_fee",
-        "registered_at", "expiry_date", "status", "notes", "created_at", "updated_at"
-    ]
-    vals = [data.get(f) for f in fields]
-    sql = f"""
-    INSERT INTO `resident_vehicles` ({', '.join(f'`{f}`' for f in fields)})
-    VALUES ({', '.join(['%s'] * len(fields))})
-    ON DUPLICATE KEY UPDATE
-        `owner_name` = VALUES(`owner_name`),
-        `apartment_number` = VALUES(`apartment_number`),
-        `phone_number` = VALUES(`phone_number`),
-        `vehicle_type` = VALUES(`vehicle_type`),
-        `rfid_card_id` = VALUES(`rfid_card_id`),
-        `monthly_fee` = VALUES(`monthly_fee`),
-        `expiry_date` = VALUES(`expiry_date`),
-        `status` = VALUES(`status`),
-        `notes` = VALUES(`notes`),
-        `updated_at` = VALUES(`updated_at`)
-    """
-    with connection() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute(sql, vals)
-    return data
-
-
-def delete_resident_vehicle(resident_id: str) -> bool:
-    with connection() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute("DELETE FROM `resident_vehicles` WHERE `id` = %s OR `plate_number` = %s", (resident_id, resident_id))
-            return cursor.rowcount > 0
-
-
 PARKING_SESSION_SELECT = """
 SELECT `p`.*,
        `e`.`recording_id` AS `entry_recording_id`, `e`.`pts_ms` AS `entry_video_pts_ms`,
        `x`.`recording_id` AS `exit_recording_id`, `x`.`pts_ms` AS `exit_video_pts_ms`,
-       `x`.`record_id` AS `exit_record_id`, `x`.`detected_at` AS `exit_detected_at`
+       `x`.`record_id` AS `exit_record_id`, `x`.`detected_at` AS `exit_detected_at`,
+       `x`.`confidence` AS `exit_confidence`
 FROM `parking_sessions` AS `p`
 LEFT JOIN `parking_camera_events` AS `e` ON `e`.`session_id` = `p`.`id` AND `e`.`direction` = 'ENTRY'
 LEFT JOIN `parking_camera_events` AS `x` ON `x`.`session_id` = `p`.`id` AND `x`.`direction` = 'EXIT'
@@ -636,8 +559,6 @@ LEFT JOIN `parking_camera_events` AS `x` ON `x`.`session_id` = `p`.`id` AND `x`.
 def list_parking_sessions(
     status: Optional[str] = None,
     plate: Optional[str] = None,
-    ticket_type: Optional[str] = None,
-    apartment: Optional[str] = None,
     limit: int = 100,
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
@@ -650,12 +571,6 @@ def list_parking_sessions(
     if plate:
         clauses.append("(`plate_number` LIKE %s OR `plate_display` LIKE %s)")
         params.extend([f"%{plate}%", f"%{plate}%"])
-    if ticket_type and ticket_type != "ALL":
-        clauses.append("`ticket_type` = %s")
-        params.append(ticket_type)
-    if apartment:
-        clauses.append("`apartment_number` LIKE %s")
-        params.append(f"%{apartment}%")
     if start_date:
         clauses.append("`entry_time` >= %s")
         params.append(start_date)
@@ -710,12 +625,11 @@ def upsert_parking_session(data: dict[str, Any]) -> dict[str, Any]:
 
 def _save_parking_session(cursor, data: dict[str, Any]) -> dict[str, Any]:
     fields = [
-        "id", "plate_number", "plate_display", "vehicle_type", "ticket_type", "status",
+        "id", "plate_number", "plate_display", "status",
         "entry_time", "entry_camera_id", "entry_gate_name", "entry_snapshot_url",
         "entry_plate_crop_url", "entry_confidence", "exit_time", "exit_camera_id",
         "exit_gate_name", "exit_snapshot_url", "exit_plate_crop_url", "exit_plate_number",
-        "is_plate_matched", "resident_id", "apartment_number", "resident_name",
-        "duration_minutes", "parking_fee", "payment_status", "notes", "created_at", "updated_at"
+        "is_plate_matched", "duration_minutes", "parking_fee", "payment_status", "notes", "created_at", "updated_at"
     ]
     vals = [data.get(f) for f in fields]
     sql = f"""
@@ -740,48 +654,32 @@ def _save_parking_session(cursor, data: dict[str, Any]) -> dict[str, Any]:
 
 
 def get_parking_dashboard_stats() -> dict[str, Any]:
-    from datetime import timedelta
-    from src.utils.settings_store import load_settings
-
-    overstay_days = max(1, int(load_settings()["security"]["overstay_alert_days"]))
-    cutoff = (datetime.now() - timedelta(days=overstay_days)).strftime("%Y-%m-%d %H:%M:%S")
     with connection() as conn:
         with conn.cursor() as cursor:
             cursor.execute(
                 """
                 SELECT
                     (SELECT COUNT(*) FROM `parking_sessions` WHERE `status` = 'PARKED') as currently_parked,
-                    (SELECT COUNT(*) FROM `parking_sessions`
-                        WHERE `status` = 'PARKED' AND `ticket_type` = 'RESIDENT') as resident_parked,
-                    (SELECT COUNT(*) FROM `parking_sessions`
-                        WHERE `status` = 'PARKED' AND `ticket_type` <> 'RESIDENT') as guest_parked,
                     (SELECT COUNT(*) FROM `parking_sessions` WHERE DATE(`entry_time`) = CURRENT_DATE) as entries_today,
                     (SELECT COUNT(*) FROM `parking_sessions` WHERE `status` = 'COMPLETED' AND DATE(`exit_time`) = CURRENT_DATE) as exits_today,
                     (SELECT COALESCE(SUM(`parking_fee`), 0) FROM `parking_sessions`
                         WHERE `status` = 'COMPLETED' AND DATE(`exit_time`) = CURRENT_DATE) as revenue_today_vnd,
-                    (SELECT COUNT(*) FROM `resident_vehicles` WHERE `status` = 'ACTIVE') as total_registered_residents,
                     (SELECT COUNT(*) FROM `cameras`) as total_cameras,
                     (SELECT COUNT(*) FROM `cameras` WHERE `is_active` = 1) as active_cameras
                 """
             )
             row = cursor.fetchone() or {}
     currently_parked = int(row.get("currently_parked") or 0)
-    total_registered_residents = int(row.get("total_registered_residents") or 0)
     recent_sessions = list_parking_sessions(limit=10)
     return {
         "currently_parked": currently_parked,
-        "resident_parked": int(row.get("resident_parked") or 0),
-        "guest_parked": int(row.get("guest_parked") or 0),
         "entries_today": int(row.get("entries_today") or 0),
         "exits_today": int(row.get("exits_today") or 0),
         "revenue_today_vnd": int(row.get("revenue_today_vnd") or 0),
-        "total_registered_residents": total_registered_residents,
         "total_cameras": int(row.get("total_cameras") or 0),
         "active_cameras": int(row.get("active_cameras") or 0),
         "recent_sessions": recent_sessions,
-        # Backward-compatible aliases for older consumers.
         "total_parked": currently_parked,
-        "total_residents": total_registered_residents,
     }
 
 
@@ -794,65 +692,17 @@ def notify_realtime(event: str, data: Any = None) -> None:
         pass
 
 
-def get_resident_by_plate(plate_number: str) -> Optional[dict[str, Any]]:
-    norm = canonicalize_plate(plate_number)
-    with connection() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute("SELECT * FROM `resident_vehicles` WHERE `plate_number` = %s LIMIT 1", (norm,))
-            row = cursor.fetchone()
-            return dict(row) if row else None
-
-
-def calculate_parking_fee(
-    vehicle_type: str,
-    ticket_type: str,
-    duration_minutes: int,
-    entry_time: Optional[Any] = None,
-) -> int:
-    if ticket_type == "RESIDENT":
-        return 0
-
-    try:
-        from src.utils.settings_store import load_settings
-        st = load_settings().get("parking", {})
-    except Exception:
-        st = {}
-
-    grace = int(st.get("grace_period_minutes", 15))
+def calculate_parking_fee(duration_minutes: int) -> int:
+    # Fixed fee used by the existing payment flow.
+    grace = 15
     if duration_minutes <= grace:
         return 0
 
-    tariff = st.get("tariff", {})
-    motorcycle_day = int(tariff.get("motorcycle_day", 3000))
-    motorcycle_night = int(tariff.get("motorcycle_night", 6000))
-    car_first_2h = int(tariff.get("car_first_2h", 20000))
-    car_extra_hour = int(tariff.get("car_extra_hour", 10000))
-
-    is_night = False
-    if entry_time is not None:
-        if isinstance(entry_time, str):
-            try:
-                dt = datetime.fromisoformat(entry_time.replace("Z", "+00:00"))
-                h = dt.hour
-            except Exception:
-                h = 12
-        elif isinstance(entry_time, datetime):
-            h = entry_time.hour
-        else:
-            h = getattr(entry_time, "hour", 12)
-        day_h = int(str(st.get("day_start", "06:00")).split(":")[0])
-        night_h = int(str(st.get("night_start", "22:00")).split(":")[0])
-        if h < day_h or h >= night_h:
-            is_night = True
-
-    if vehicle_type in ("motorcycle", "electric_bike", "bicycle"):
-        return motorcycle_night if is_night else motorcycle_day
-
-    # Car
+    car_first_2h = 20000
+    car_extra_hour = 10000
     if duration_minutes <= 120:
         return car_first_2h
-    extra_minutes = duration_minutes - 120
-    extra_hours = math.ceil(extra_minutes / 60)
+    extra_hours = math.ceil((duration_minutes - 120) / 60)
     return car_first_2h + (extra_hours * car_extra_hour)
 
 
@@ -863,7 +713,6 @@ def _create_parking_session(
     entry_plate_crop_url: str = "",
     entry_camera_id: Optional[str] = "CAM-IN-01",
     entry_gate_name: str = "Cổng Vào Làn 1",
-    vehicle_type: str = "car",
     confidence: float = 0.95,
     notes: Optional[str] = None,
     *,
@@ -875,23 +724,12 @@ def _create_parking_session(
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     now_iso = now_dt.isoformat()
 
-    resident = get_resident_by_plate(norm)
-    is_resident = resident is not None and resident.get("status") == "ACTIVE"
-
-    ticket_type = "RESIDENT" if is_resident else "GUEST"
-    resident_id = resident["id"] if is_resident else None
-    apt_number = resident["apartment_number"] if is_resident else None
-    res_name = resident["owner_name"] if is_resident else None
-    veh_type = resident["vehicle_type"] if is_resident else vehicle_type
-
     session_id = f"PARK-{now_dt.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:12].upper()}"
 
     session_data = {
         "id": session_id,
         "plate_number": norm,
         "plate_display": display,
-        "vehicle_type": veh_type,
-        "ticket_type": ticket_type,
         "status": "PARKED",
         "entry_time": now_str,
         "entry_camera_id": entry_camera_id,
@@ -906,13 +744,10 @@ def _create_parking_session(
         "exit_plate_crop_url": None,
         "exit_plate_number": None,
         "is_plate_matched": None,
-        "resident_id": resident_id,
-        "apartment_number": apt_number,
-        "resident_name": res_name,
         "duration_minutes": 0,
         "parking_fee": 0,
-        "payment_status": "FREE_RESIDENT" if is_resident else "UNPAID",
-        "notes": notes or ("Xe Cư Dân Chung Cư" if is_resident else "Khách vãng lai"),
+        "payment_status": "UNPAID",
+        "notes": notes or "Khách vãng lai",
         "created_at": now_iso,
         "updated_at": now_iso,
     }
@@ -932,7 +767,6 @@ def check_in_vehicle(
     entry_plate_crop_url: str = "",
     entry_camera_id: Optional[str] = "CAM-IN-01",
     entry_gate_name: str = "Cổng Vào Làn 1",
-    vehicle_type: str = "car",
     confidence: float = 0.95,
     notes: Optional[str] = None,
 ) -> dict[str, Any]:
@@ -943,7 +777,7 @@ def check_in_vehicle(
             return open_sessions[0]
         session = _create_parking_session(
             cursor, plate, entry_snapshot_url, entry_plate_crop_url, entry_camera_id,
-            entry_gate_name, vehicle_type, confidence, notes,
+            entry_gate_name, confidence, notes,
         )
     _notify_parking_change("check_in", session)
     return session
@@ -954,12 +788,9 @@ def _quote_parking_exit(session: dict[str, Any], observed_at: datetime) -> None:
         entry_at = datetime.strptime(session["entry_time"], "%Y-%m-%d %H:%M:%S")
         minutes = max(1, int((observed_at - entry_at).total_seconds() / 60))
     except (TypeError, ValueError):
-        entry_at = None
         minutes = 30
     session["duration_minutes"] = minutes
-    session["parking_fee"] = calculate_parking_fee(
-        session["vehicle_type"], session["ticket_type"], minutes, entry_at,
-    )
+    session["parking_fee"] = calculate_parking_fee(minutes)
 
 
 def check_out_vehicle(
@@ -970,7 +801,6 @@ def check_out_vehicle(
     exit_gate_name: str = "Cổng Ra Làn 1",
     session_id: Optional[str] = None,
     notes: Optional[str] = None,
-    exit_vehicle_type: Optional[str] = None,
 ) -> dict[str, Any]:
     norm = canonicalize_plate(plate_number)
     chosen = get_parking_session(session_id) if session_id else None
@@ -989,15 +819,13 @@ def check_out_vehicle(
             raise ValueError("Đã có lượt ra từ camera. Hãy xác nhận trong chi tiết phiên gửi xe.")
 
         now = datetime.now()
-        if exit_vehicle_type:
-            session["vehicle_type"] = exit_vehicle_type
         _quote_parking_exit(session, now)
         session.update(
             status="COMPLETED", exit_time=now.strftime("%Y-%m-%d %H:%M:%S"),
             exit_camera_id=exit_camera_id, exit_gate_name=exit_gate_name,
             exit_snapshot_url=exit_snapshot_url, exit_plate_crop_url=exit_plate_crop_url,
             exit_plate_number=norm, is_plate_matched=int(norm == session["plate_number"]),
-            payment_status="FREE_RESIDENT" if session["ticket_type"] == "RESIDENT" else "PAID",
+            payment_status="PAID",
             updated_at=now.isoformat(),
         )
         if notes:
@@ -1028,9 +856,8 @@ def record_camera_parking_event(
             return
         open_sessions = _open_parking_sessions(cursor, plate)
         if direction == "ENTRY" and not open_sessions:
-            # AI không phân loại xe nữa; khách vãng lai mặc định ô tô, cư dân lấy theo hồ sơ.
             session = _create_parking_session(
-                cursor, plate, "", crop_url, camera["id"], gate_name, "car",
+                cursor, plate, "", crop_url, camera["id"], gate_name,
                 record.confidence_score, observed_at=detected_at,
             )
         elif direction == "EXIT":
@@ -1050,9 +877,9 @@ def record_camera_parking_event(
 
         cursor.execute(
             "INSERT INTO `parking_camera_events` "
-            "(`record_id`, `session_id`, `direction`, `recording_id`, `pts_ms`, `detected_at`) "
-            "VALUES (%s, %s, %s, %s, %s, %s)",
-            (record.id, session["id"] if session else None, direction, recording_id, record.pts_ms, detected_time),
+            "(`record_id`, `session_id`, `direction`, `recording_id`, `pts_ms`, `detected_at`, `confidence`) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s)",
+            (record.id, session["id"] if session else None, direction, recording_id, record.pts_ms, detected_time, record.confidence_score),
         )
         if session:
             session = _parking_session_by_id(cursor, session["id"])
@@ -1060,6 +887,10 @@ def record_camera_parking_event(
     if session:
         if direction == "ENTRY":
             _notify_parking_change("check_in", session)
+            apply_gate_automation(
+                session, "ENTRY", record.confidence_score, gate_name,
+                load_settings()["ai"], notify_realtime,
+            )
         else:
             notify_realtime("parking_exit_detected", session)
     elif unmatched_exit:
@@ -1098,17 +929,20 @@ def confirm_camera_exit(session_id: str, record_id: str, payment_confirmed: bool
             return session
         if session["status"] != "PARKED" or session["exit_plate_number"] != session["plate_number"]:
             raise ValueError("Phiên gửi xe cần được đối soát trước khi xác nhận.")
-        is_resident = session["ticket_type"] == "RESIDENT"
-        if not is_resident and session["parking_fee"] > 0 and not payment_confirmed:
+        if session["parking_fee"] > 0 and not payment_confirmed:
             raise ValueError("Hãy xác nhận đã thu phí gửi xe trước khi cho xe ra.")
         session.update(
             status="COMPLETED",
             exit_time=datetime.fromisoformat(session["exit_detected_at"]).strftime("%Y-%m-%d %H:%M:%S"),
-            payment_status="FREE_RESIDENT" if is_resident else "PAID",
+            payment_status="PAID",
             updated_at=datetime.now().isoformat(),
         )
         _save_parking_session(cursor, session)
     _notify_parking_change("check_out", session)
+    apply_gate_automation(
+        session, "EXIT", float(session.get("exit_confidence") or 0),
+        session.get("exit_gate_name") or "", load_settings()["ai"], notify_realtime,
+    )
     return session
 
 
@@ -1148,7 +982,6 @@ EXCEPTION_TYPES = {
     "UNREADABLE_PLATE": "Không đọc được biển số",
     "MULTIPLE_MATCHES": "Nhiều lượt cùng khớp",
     "EXIT_WITHOUT_ENTRY": "Lượt ra không tìm được lượt vào",
-    "LOST_TICKET": "Mất vé",
     "PLATE_MISMATCH": "Biển số vào/ra không khớp",
     "MANUAL_CORRECTION": "Sửa biển có lý do",
     "DIRECTION_UNKNOWN": "Không xác định được chiều xe",
@@ -1441,9 +1274,7 @@ def parking_shift_report(
         with conn.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT COUNT(*) AS cnt,
-                       COALESCE(SUM(`ticket_type` = 'RESIDENT'), 0) AS resident,
-                       COALESCE(SUM(`ticket_type` = 'GUEST'), 0) AS guest
+                SELECT COUNT(*) AS cnt
                 FROM `parking_sessions`
                 WHERE `entry_time` BETWEEN %s AND %s
                 """,
@@ -1466,12 +1297,10 @@ def parking_shift_report(
             cursor.execute(
                 """
                 SELECT COUNT(*) AS cnt,
-                       COALESCE(SUM(`ticket_type` = 'RESIDENT'), 0) AS resident,
-                       COALESCE(SUM(`ticket_type` = 'GUEST'), 0) AS guest,
                        COALESCE(SUM(CASE WHEN `payment_status` = 'PAID' THEN `parking_fee` ELSE 0 END), 0) AS paid_vnd,
                        COALESCE(SUM(`payment_status` = 'PAID'), 0) AS paid_count,
-                       COALESCE(SUM(`payment_status` = 'FREE_RESIDENT'), 0) AS free_resident_count,
-                       COALESCE(SUM(CASE WHEN `ticket_type` = 'GUEST' AND `payment_status` <> 'PAID' THEN 1 ELSE 0 END), 0) AS unpaid_count,
+                       COALESCE(SUM(`payment_status` = 'FREE'), 0) AS free_count,
+                       COALESCE(SUM(`payment_status` = 'UNPAID'), 0) AS unpaid_count,
                        COALESCE(SUM(`is_plate_matched` = 0), 0) AS plate_mismatch_count
                 FROM `parking_sessions`
                 WHERE `status` = 'COMPLETED' AND `exit_time` BETWEEN %s AND %s
@@ -1509,20 +1338,16 @@ def parking_shift_report(
         "window": {"started_at": start_str, "ended_at": end_str},
         "entries": {
             "count": int(entry_row.get("cnt") or 0),
-            "resident": int(entry_row.get("resident") or 0),
-            "guest": int(entry_row.get("guest") or 0),
             "by_gate": entry_gates,
         },
         "exits": {
             "count": int(exit_row.get("cnt") or 0),
-            "resident": int(exit_row.get("resident") or 0),
-            "guest": int(exit_row.get("guest") or 0),
             "by_gate": exit_gates,
         },
         "revenue": {
             "paid_vnd": int(exit_row.get("paid_vnd") or 0),
             "paid_count": int(exit_row.get("paid_count") or 0),
-            "free_resident_count": int(exit_row.get("free_resident_count") or 0),
+            "free_count": int(exit_row.get("free_count") or 0),
             "unpaid_count": int(exit_row.get("unpaid_count") or 0),
             "plate_mismatch_count": int(exit_row.get("plate_mismatch_count") or 0),
         },
@@ -1583,6 +1408,17 @@ def _decode_shift_row(row: dict[str, Any]) -> dict[str, Any]:
         result["report"] = json.loads(raw) if raw else {}
     except (TypeError, ValueError):
         result["report"] = {}
+    report = result["report"]
+    for direction in ("entries", "exits"):
+        summary = report.get(direction, {})
+        summary.pop("resident", None)
+        summary.pop("guest", None)
+    revenue = report.get("revenue", {})
+    revenue["free_count"] = revenue.get("free_count", revenue.get("free_resident_count", 0))
+    revenue.pop("free_resident_count", None)
+    for session in report.get("open_sessions", []):
+        for field in ("ticket_type", "resident_id", "resident_name", "apartment_number", "vehicle_type"):
+            session.pop(field, None)
     return result
 
 

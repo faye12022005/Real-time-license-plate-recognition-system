@@ -1,186 +1,256 @@
--- ==============================================================================
--- SMART ALPR 2.0 - DATABASE SCHEMA (SQL DDL)
--- Hệ thống nhận diện biển số xe & Quản lý nhà xe chung cư thông minh
--- CSDL: SQLite 3 (Tương thích PostgreSQL / MySQL khi chuyển đổi kiểu dữ liệu)
--- Vị trí file CSDL thực tế: data/alpr.db
--- ==============================================================================
+-- MySQL schema generated from src/database/connection.py SCHEMA.
+-- Runtime startup applies migrations for existing databases.
+SET NAMES utf8mb4;
 
--- Bật chế độ ghi nhật ký Write-Ahead Logging (WAL) để đọc/ghi đồng thời không nghẽn
-PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
-PRAGMA foreign_keys = ON;
+CREATE TABLE IF NOT EXISTS `jobs` (
+        `id` VARCHAR(64) NOT NULL,
+        `filename` VARCHAR(512) NOT NULL,
+        `file_size_bytes` BIGINT NOT NULL DEFAULT 0,
+        `stage` VARCHAR(32) NOT NULL DEFAULT 'QUEUED',
+        `stage_progress_pct` DOUBLE NOT NULL DEFAULT 0,
+        `overall_progress_pct` DOUBLE NOT NULL DEFAULT 0,
+        `total_frames` INT NOT NULL DEFAULT 0,
+        `processed_frames` INT NOT NULL DEFAULT 0,
+        `duration_seconds` DOUBLE NOT NULL DEFAULT 0,
+        `current_fps` DOUBLE NOT NULL DEFAULT 0,
+        `eta_seconds` DOUBLE NOT NULL DEFAULT 0,
+        `detected_plates_count` INT NOT NULL DEFAULT 0,
+        `video_url` TEXT NULL,
+        `processed_video_url` TEXT NULL,
+        `error_message` TEXT NULL,
+        `created_at` VARCHAR(64) NOT NULL,
+        `completed_at` VARCHAR(64) NULL,
+        `source_type` VARCHAR(16) NULL,
+        PRIMARY KEY (`id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ==============================================================================
--- 1. BẢNG QUẢN LÝ CAMERA CỔNG BÃI XE (Làn xe vào & Làn xe ra)
--- ==============================================================================
-CREATE TABLE IF NOT EXISTS cameras (
-    id             TEXT PRIMARY KEY,                     -- Mã camera (VD: 'CAM-IN-01', 'CAM-OUT-01')
-    name           TEXT NOT NULL,                        -- Tên camera (VD: 'Camera Cổng Vào Làn 1 - Sảnh A')
-    camera_type    TEXT NOT NULL CHECK(camera_type IN ('ENTRY', 'EXIT', 'TWO_WAY')), -- Hướng kiểm soát
-    rtsp_url       TEXT NOT NULL,                        -- Luồng RTSP (VD: 'rtsp://admin:123456@192.168.1.100:554/live') hoặc '0' (Webcam)
-    location       TEXT DEFAULT 'Cổng chính',            -- Vị trí lắp đặt (Cổng chính, Hầm B1, Hầm B2...)
-    resolution     TEXT DEFAULT '1920x1080',             -- Độ phân giải luồng hình ảnh
-    fps_limit      INTEGER DEFAULT 25,                   -- Tốc độ khung hình xử lý tối đa
-    is_active      INTEGER DEFAULT 1,                    -- 1 = Đang hoạt động, 0 = Tạm dừng
-    last_heartbeat TEXT,                                 -- Thời điểm camera gửi tín hiệu ping gần nhất
-    created_at     TEXT DEFAULT (datetime('now', 'localtime')),
-    updated_at     TEXT DEFAULT (datetime('now', 'localtime'))
-);
+CREATE TABLE IF NOT EXISTS `plate_records` (
+        `id` VARCHAR(64) NOT NULL,
+        `job_id` VARCHAR(64) NOT NULL,
+        `job_filename` VARCHAR(512) NOT NULL,
+        `track_id` INT NOT NULL,
+        `plate_number` VARCHAR(32) NOT NULL,
+        `plate_display` VARCHAR(32) NOT NULL,
+        `province` VARCHAR(128) NOT NULL,
+        `plate_type` VARCHAR(32) NOT NULL,
+        `confidence_score` DOUBLE NOT NULL,
+        `quality_score` DOUBLE NOT NULL,
+        `crop_image_url` VARCHAR(1024) NOT NULL,
+        `pts_ms` BIGINT NOT NULL,
+        `video_time_str` VARCHAR(16) NOT NULL,
+        `timestamp` VARCHAR(64) NOT NULL,
+        `speed_kmh` DOUBLE NULL,
+        `video_url` TEXT NULL,
+        `votes` INT NOT NULL DEFAULT 0,
+        `source` VARCHAR(64) NOT NULL DEFAULT '',
+        PRIMARY KEY (`id`),
+        INDEX `idx_plate_records_plate` (`plate_number`),
+        INDEX `idx_plate_records_job` (`job_id`),
+        INDEX `idx_plate_records_job_plate_time`
+            (`job_id`, `plate_number`, `timestamp`),
+        CONSTRAINT `fk_plate_records_job`
+            FOREIGN KEY (`job_id`) REFERENCES `jobs` (`id`)
+            ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE INDEX IF NOT EXISTS idx_cameras_type ON cameras (camera_type);
-CREATE INDEX IF NOT EXISTS idx_cameras_active ON cameras (is_active);
+CREATE TABLE IF NOT EXISTS `cameras` (
+        `id` VARCHAR(64) NOT NULL,
+        `name` VARCHAR(255) NOT NULL,
+        `camera_type` VARCHAR(32) NOT NULL DEFAULT 'ENTRY',
+        `rtsp_url` VARCHAR(512) NOT NULL,
+        `location` VARCHAR(255) NULL,
+        `resolution` VARCHAR(32) DEFAULT '1920x1080',
+        `fps_limit` INT DEFAULT 25,
+        `is_active` TINYINT(1) DEFAULT 1,
+        `parking_enabled` TINYINT(1) NOT NULL DEFAULT 0,
+        `two_way_entry_sign` VARCHAR(8) NOT NULL DEFAULT 'down',
+        `last_heartbeat` VARCHAR(64) NULL,
+        `created_at` VARCHAR(64) NULL,
+        `updated_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `parking_sessions` (
+        `id` VARCHAR(64) NOT NULL,
+        `plate_number` VARCHAR(32) NOT NULL,
+        `plate_display` VARCHAR(32) NOT NULL,
+        `status` VARCHAR(32) NOT NULL DEFAULT 'PARKED',
+        `entry_time` VARCHAR(64) NOT NULL,
+        `entry_camera_id` VARCHAR(64) NULL,
+        `entry_gate_name` VARCHAR(128) NULL,
+        `entry_snapshot_url` VARCHAR(512) NOT NULL,
+        `entry_plate_crop_url` VARCHAR(512) NULL,
+        `entry_confidence` DOUBLE DEFAULT 0.95,
+        `exit_time` VARCHAR(64) NULL,
+        `exit_camera_id` VARCHAR(64) NULL,
+        `exit_gate_name` VARCHAR(128) NULL,
+        `exit_snapshot_url` VARCHAR(512) NULL,
+        `exit_plate_crop_url` VARCHAR(512) NULL,
+        `exit_plate_number` VARCHAR(32) NULL,
+        `is_plate_matched` TINYINT(1) NULL,
+        `duration_minutes` INT DEFAULT 0,
+        `parking_fee` INT DEFAULT 0,
+        `payment_status` VARCHAR(32) DEFAULT 'UNPAID',
+        `notes` TEXT NULL,
+        `created_at` VARCHAR(64) NULL,
+        `updated_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_parking_sessions_status` (`status`),
+        INDEX `idx_parking_sessions_plate` (`plate_number`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ==============================================================================
--- 2. BẢNG DANH SÁCH XE CƯ DÂN CHUNG CƯ ĐĂNG KÝ VÉ THÁNG
--- ==============================================================================
-CREATE TABLE IF NOT EXISTS resident_vehicles (
-    id               TEXT PRIMARY KEY,                   -- Mã định danh vé xe (VD: 'RES-001')
-    plate_number     TEXT UNIQUE NOT NULL,               -- Biển số chuẩn hóa viết liền, in hoa (VD: '51F88234')
-    plate_display    TEXT NOT NULL,                      -- Biển số hiển thị có dấu gạch/chấm (VD: '51F-882.34')
-    owner_name       TEXT NOT NULL,                      -- Họ tên chủ xe / cư dân (VD: 'Nguyễn Văn An')
-    apartment_number TEXT NOT NULL,                      -- Số phòng / căn hộ (VD: 'A12.05 - Tòa Sapphire')
-    phone_number     TEXT,                               -- Số điện thoại liên hệ của cư dân
-    vehicle_type     TEXT DEFAULT 'car' CHECK(vehicle_type IN ('car', 'motorcycle', 'electric_bike', 'truck')),
-    rfid_card_id     TEXT,                               -- Mã thẻ từ RFID quẹt bổ trợ (nếu có)
-    monthly_fee      INTEGER DEFAULT 0,                  -- Phí gửi xe vé tháng theo quy định chung cư (VNĐ)
-    registered_at    TEXT DEFAULT (date('now', 'localtime')), -- Ngày bắt đầu đăng ký gửi xe
-    expiry_date      TEXT DEFAULT '2029-12-31',          -- Hạn sử dụng vé tháng
-    status           TEXT DEFAULT 'ACTIVE' CHECK(status IN ('ACTIVE', 'EXPIRED', 'LOCKED')), -- Trạng thái vé
-    notes            TEXT,                               -- Ghi chú (VD: 'Chủ căn hộ chính chủ')
-    created_at       TEXT DEFAULT (datetime('now', 'localtime')),
-    updated_at       TEXT DEFAULT (datetime('now', 'localtime'))
-);
+CREATE TABLE IF NOT EXISTS `parking_camera_events` (
+        `record_id` VARCHAR(64) NOT NULL,
+        `session_id` VARCHAR(64) NULL,
+        `direction` VARCHAR(8) NOT NULL,
+        `recording_id` VARCHAR(64) NULL,
+        `pts_ms` BIGINT NOT NULL,
+        `confidence` DOUBLE NULL,
+        `detected_at` VARCHAR(64) NOT NULL,
+        PRIMARY KEY (`record_id`),
+        UNIQUE KEY `idx_camera_event_session_direction` (`session_id`, `direction`),
+        FOREIGN KEY (`session_id`) REFERENCES `parking_sessions` (`id`) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-CREATE INDEX IF NOT EXISTS idx_resident_vehicles_plate ON resident_vehicles (plate_number);
-CREATE INDEX IF NOT EXISTS idx_resident_vehicles_apt ON resident_vehicles (apartment_number);
-CREATE INDEX IF NOT EXISTS idx_resident_vehicles_status ON resident_vehicles (status);
+CREATE TABLE IF NOT EXISTS `parking_exceptions` (
+        `id` VARCHAR(64) NOT NULL,
+        `exception_type` VARCHAR(32) NOT NULL,
+        `plate_number` VARCHAR(32) NOT NULL,
+        `plate_display` VARCHAR(32) NOT NULL,
+        `corrected_plate_number` VARCHAR(32) NULL,
+        `corrected_plate_display` VARCHAR(32) NULL,
+        `correction_reason` TEXT NULL,
+        `direction` VARCHAR(8) NOT NULL,
+        `gate_name` VARCHAR(128) NULL,
+        `camera_id` VARCHAR(64) NULL,
+        `session_id` VARCHAR(64) NULL,
+        `original_image_url` VARCHAR(512) NULL,
+        `corrected_image_url` VARCHAR(512) NULL,
+        `status` VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+        `created_by` VARCHAR(64) NULL,
+        `resolved_by` VARCHAR(64) NULL,
+        `resolved_at` VARCHAR(64) NULL,
+        `created_at` VARCHAR(64) NULL,
+        `updated_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_exceptions_status` (`status`),
+        INDEX `idx_exceptions_type` (`exception_type`),
+        INDEX `idx_exceptions_plate` (`plate_number`),
+        INDEX `idx_exceptions_session` (`session_id`),
+        FOREIGN KEY (`session_id`) REFERENCES `parking_sessions` (`id`) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+CREATE TABLE IF NOT EXISTS `parking_shift_handovers` (
+        `id` VARCHAR(64) NOT NULL,
+        `shift_name` VARCHAR(64) NOT NULL,
+        `started_at` VARCHAR(32) NOT NULL,
+        `ended_at` VARCHAR(32) NOT NULL,
+        `opened_by` VARCHAR(64) NULL,
+        `closed_by` VARCHAR(64) NULL,
+        `totals_json` LONGTEXT NULL,
+        `notes` TEXT NULL,
+        `created_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_shift_ended` (`ended_at`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- ==============================================================================
--- 3. BẢNG PHIÊN GỬI XE (CORE REQUIREMENT: Chụp ảnh vào, lưu giờ vào / giờ ra)
--- ==============================================================================
-CREATE TABLE IF NOT EXISTS parking_sessions (
-    id                   TEXT PRIMARY KEY,               -- Mã phiên gửi xe (VD: 'PARK-20261022-XXXX')
-    plate_number         TEXT NOT NULL,                  -- Biển số nhận diện chuẩn hóa (VD: '51F88234')
-    plate_display        TEXT NOT NULL,                  -- Biển số hiển thị (VD: '51F-882.34')
-    vehicle_type         TEXT DEFAULT 'car',             -- Loại xe ('car', 'motorcycle')
-    ticket_type          TEXT DEFAULT 'GUEST' CHECK(ticket_type IN ('RESIDENT', 'GUEST', 'STAFF')),
-    status               TEXT NOT NULL DEFAULT 'PARKED' CHECK(status IN ('PARKED', 'COMPLETED', 'CANCELLED')),
+CREATE TABLE IF NOT EXISTS `users` (
+        `id` VARCHAR(64) NOT NULL,
+        `username` VARCHAR(64) NOT NULL UNIQUE,
+        `email` VARCHAR(128) NULL,
+        `full_name` VARCHAR(128) NULL,
+        `password_hash` VARCHAR(255) NOT NULL,
+        `role` VARCHAR(32) NOT NULL DEFAULT 'GUARD',
+        `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+        `last_login_at` VARCHAR(64) NULL,
+        `created_at` VARCHAR(64) NULL,
+        `updated_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_users_username` (`username`),
+        INDEX `idx_users_role` (`role`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    -- [LUỒNG XE ĐI VÀO BÃI]
-    entry_time           TEXT NOT NULL,                  -- Thời gian xe vào: 'YYYY-MM-DD HH:MM:SS'
-    entry_camera_id      TEXT,                           -- ID Camera ghi nhận lúc xe vào (FK -> cameras.id)
-    entry_gate_name      TEXT DEFAULT 'Cổng Vào Làn 1',  -- Tên cổng đón xe vào
-    entry_snapshot_url   TEXT NOT NULL,                  -- URL / Đường dẫn file ảnh chụp toàn cảnh xe lúc vào
-    entry_plate_crop_url TEXT,                           -- URL / Đường dẫn ảnh cắt cận cảnh biển số xe lúc vào
-    entry_confidence     REAL DEFAULT 0.95,              -- Độ tin cậy OCR khi xe vào (0.0 -> 1.0)
+CREATE TABLE IF NOT EXISTS `audit_logs` (
+        `id` VARCHAR(64) NOT NULL,
+        `user_id` VARCHAR(64) NULL,
+        `action` VARCHAR(64) NOT NULL,
+        `entity_type` VARCHAR(32) NULL,
+        `entity_id` VARCHAR(64) NULL,
+        `details_json` LONGTEXT NULL,
+        `ip_address` VARCHAR(45) NULL,
+        `user_agent` VARCHAR(512) NULL,
+        `created_at` VARCHAR(64) NOT NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_audit_user` (`user_id`),
+        INDEX `idx_audit_action` (`action`),
+        INDEX `idx_audit_entity` (`entity_type`, `entity_id`),
+        INDEX `idx_audit_created` (`created_at`),
+        FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE SET NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    -- [LUỒNG XE ĐI RA BÃI]
-    exit_time            TEXT,                           -- Thời gian xe ra: 'YYYY-MM-DD HH:MM:SS' (NULL khi đang gửi)
-    exit_camera_id       TEXT,                           -- ID Camera ghi nhận lúc xe ra (FK -> cameras.id)
-    exit_gate_name       TEXT,                           -- Tên cổng xe ra
-    exit_snapshot_url    TEXT,                           -- URL / Đường dẫn file ảnh chụp toàn cảnh xe lúc ra
-    exit_plate_crop_url  TEXT,                           -- URL / Đường dẫn ảnh cắt cận cảnh biển số xe lúc ra
-    exit_plate_number    TEXT,                           -- Biển số nhận diện được lúc xe ra
-    is_plate_matched     INTEGER,                        -- 1: Trùng khớp biển vào và ra | 0: Cảnh báo lệch biển số
+CREATE TABLE IF NOT EXISTS `barrier_devices` (
+        `id` VARCHAR(64) NOT NULL,
+        `name` VARCHAR(128) NOT NULL,
+        `device_type` VARCHAR(16) NOT NULL DEFAULT 'MOCK',
+        `connection_config` LONGTEXT NULL,
+        `gate_name` VARCHAR(128) NULL,
+        `camera_id` VARCHAR(64) NULL,
+        `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+        `last_status` VARCHAR(16) NULL,
+        `last_heartbeat` VARCHAR(64) NULL,
+        `created_at` VARCHAR(64) NULL,
+        `updated_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_barrier_gate` (`gate_name`),
+        INDEX `idx_barrier_camera` (`camera_id`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    -- [THÔNG TIN CĂN HỘ CƯ DÂN & CƯỚC PHÍ]
-    resident_id          TEXT,                           -- Mã cư dân (FK -> resident_vehicles.id nếu là cư dân)
-    apartment_number     TEXT,                           -- Số căn hộ cư dân (VD: 'A12.05')
-    resident_name        TEXT,                           -- Tên cư dân sở hữu xe
-    duration_minutes     INTEGER DEFAULT 0,              -- Tổng thời gian gửi xe (phút)
-    parking_fee          INTEGER DEFAULT 0,              -- Phí gửi xe tính bằng VNĐ (Cư dân vé tháng = 0 VNĐ)
-    payment_status       TEXT DEFAULT 'UNPAID' CHECK(payment_status IN ('PAID', 'FREE_RESIDENT', 'UNPAID')),
-    notes                TEXT,                           -- Ghi chú vận hành / lý do miễn phí / sự cố
-    created_at           TEXT DEFAULT (datetime('now', 'localtime')),
-    updated_at           TEXT DEFAULT (datetime('now', 'localtime')),
+CREATE TABLE IF NOT EXISTS `payment_methods` (
+        `id` VARCHAR(64) NOT NULL,
+        `name` VARCHAR(128) NOT NULL,
+        `method_type` VARCHAR(32) NOT NULL,
+        `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+        `config` LONGTEXT NULL,
+        `created_at` VARCHAR(64) NULL,
+        `updated_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_payment_method_type` (`method_type`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-    FOREIGN KEY (entry_camera_id) REFERENCES cameras (id) ON DELETE SET NULL,
-    FOREIGN KEY (exit_camera_id)  REFERENCES cameras (id) ON DELETE SET NULL,
-    FOREIGN KEY (resident_id)     REFERENCES resident_vehicles (id) ON DELETE SET NULL
-);
+CREATE TABLE IF NOT EXISTS `payment_transactions` (
+        `id` VARCHAR(64) NOT NULL,
+        `session_id` VARCHAR(64) NOT NULL,
+        `amount_vnd` BIGINT NOT NULL DEFAULT 0,
+        `method_id` VARCHAR(64) NOT NULL,
+        `method_name` VARCHAR(128) NOT NULL,
+        `status` VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+        `external_ref` VARCHAR(128) NULL,
+        `barrier_id` VARCHAR(64) NULL,
+        `plate_number` VARCHAR(32) NULL,
+        `metadata` LONGTEXT NULL,
+        `paid_at` VARCHAR(64) NULL,
+        `created_at` VARCHAR(64) NULL,
+        `updated_at` VARCHAR(64) NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_payment_session` (`session_id`),
+        INDEX `idx_payment_method` (`method_id`),
+        INDEX `idx_payment_status` (`status`),
+        INDEX `idx_payment_created` (`created_at`),
+        FOREIGN KEY (`session_id`) REFERENCES `parking_sessions` (`id`) ON DELETE CASCADE,
+        FOREIGN KEY (`method_id`) REFERENCES `payment_methods` (`id`) ON DELETE RESTRICT
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
--- Chỉ mục tối ưu hóa tốc độ tìm kiếm xe đang gửi và truy vấn báo cáo theo ngày
-CREATE INDEX IF NOT EXISTS idx_parking_sessions_status ON parking_sessions (status);
-CREATE INDEX IF NOT EXISTS idx_parking_sessions_plate ON parking_sessions (plate_number);
-CREATE INDEX IF NOT EXISTS idx_parking_sessions_entry ON parking_sessions (entry_time);
-CREATE INDEX IF NOT EXISTS idx_parking_sessions_exit ON parking_sessions (exit_time);
-CREATE INDEX IF NOT EXISTS idx_parking_sessions_ticket ON parking_sessions (ticket_type);
-
-
--- ==============================================================================
--- 4. BẢNG NHẬT KÝ ẢNH CHỤP CAMERA (Bằng chứng camera snapshot theo thời gian thực)
--- ==============================================================================
-CREATE TABLE IF NOT EXISTS parking_captures (
-    id             TEXT PRIMARY KEY,                     -- Mã sự kiện chụp ảnh (VD: 'CAP-IN-XXXX')
-    session_id     TEXT,                                 -- Liên kết phiên gửi xe (FK -> parking_sessions.id)
-    camera_id      TEXT NOT NULL,                        -- Mã camera đã chụp ảnh (FK -> cameras.id)
-    capture_type   TEXT NOT NULL CHECK(capture_type IN ('ENTRY', 'EXIT', 'MANUAL', 'TRIGGER')),
-    plate_number   TEXT,                                 -- Biển số nhận diện được
-    snapshot_url   TEXT NOT NULL,                        -- Đường dẫn lưu file ảnh toàn cảnh trên đĩa
-    plate_crop_url TEXT,                                 -- Đường dẫn lưu file ảnh crop biển số
-    confidence     REAL DEFAULT 0.95,                    -- Độ tin cậy OCR
-    captured_at    TEXT DEFAULT (datetime('now', 'localtime')),
-    FOREIGN KEY (session_id) REFERENCES parking_sessions (id) ON DELETE CASCADE,
-    FOREIGN KEY (camera_id)  REFERENCES cameras (id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_parking_captures_session ON parking_captures (session_id);
-CREATE INDEX IF NOT EXISTS idx_parking_captures_time ON parking_captures (captured_at);
-
-
--- ==============================================================================
--- 5. BẢNG TÁC VỤ XỬ LÝ VIDEO UPLOAD (Giữ nguyên luồng tải video hiện tại)
--- ==============================================================================
-CREATE TABLE IF NOT EXISTS video_jobs (
-    id                    TEXT PRIMARY KEY,              -- Mã tác vụ (VD: 'job-1718000000000')
-    filename              TEXT NOT NULL,                 -- Tên file video tải lên
-    file_size_bytes       INTEGER,                       -- Kích thước file tính theo byte
-    stage                 TEXT DEFAULT 'UPLOADED',       -- Giai đoạn: 'UPLOADED', 'TRANSCODING', 'PROCESSING', 'COMPLETED', 'FAILED'
-    stage_progress_pct    REAL DEFAULT 0.0,              -- Tiến trình của giai đoạn hiện tại (0 -> 100%)
-    overall_progress_pct  REAL DEFAULT 0.0,              -- Tiến trình kép AI tổng thể (20% chuyển mã + 80% AI)
-    total_frames          INTEGER DEFAULT 0,             -- Tổng số khung hình của video
-    processed_frames      INTEGER DEFAULT 0,             -- Số khung hình đã xử lý
-    duration_seconds      REAL DEFAULT 0.0,              -- Thời lượng video tính theo giây
-    current_fps           REAL DEFAULT 0.0,              -- Tốc độ xử lý khung hình hiện tại (FPS)
-    eta_seconds           REAL DEFAULT 0.0,              -- Thời gian dự kiến còn lại (giây)
-    detected_plates_count INTEGER DEFAULT 0,             -- Số lượng biển số xe đã phát hiện
-    video_url             TEXT,                          -- Đường dẫn stream xem lại video (/static/videos/...)
-    processed_video_url   TEXT,                          -- Đường dẫn video đã nhận diện AI vẽ bounding box (/static/videos/...)
-    error_message         TEXT,                          -- Nội dung thông báo lỗi nếu thất bại
-    created_at            TEXT DEFAULT (datetime('now', 'localtime')),
-    completed_at          TEXT                           -- Thời điểm hoàn tất xử lý
-);
-
-CREATE INDEX IF NOT EXISTS idx_video_jobs_stage ON video_jobs (stage);
-CREATE INDEX IF NOT EXISTS idx_video_jobs_created ON video_jobs (created_at);
-
-
--- ==============================================================================
--- 6. BẢNG CHI TIẾT BIỂN SỐ XE NHẬN DIỆN (Lưu vết theo từng khung hình video)
--- ==============================================================================
-CREATE TABLE IF NOT EXISTS plates (
-    id               TEXT PRIMARY KEY,                   -- Mã bản ghi (VD: 'plate-job-123-0')
-    job_id           TEXT,                               -- Tác vụ video chứa biển số này (FK -> video_jobs.id)
-    job_filename     TEXT,                               -- Tên file video nguồn
-    track_id         INTEGER,                            -- ID theo vết phương tiện (Vehicle Tracking ID)
-    plate_number     TEXT NOT NULL,                      -- Biển số xe chuẩn hóa (VD: '51F88234')
-    plate_display    TEXT,                               -- Biển số xe hiển thị (VD: '51F-882.34')
-    province         TEXT,                               -- Tỉnh/Thành phố đăng ký (VD: 'TP. Hồ Chí Minh')
-    plate_type       TEXT DEFAULT 'white',               -- Màu biển: 'white', 'yellow', 'blue', 'red'
-    vehicle_type     TEXT DEFAULT 'car',                 -- Loại xe: 'car', 'motorcycle', 'bus', 'truck'
-    confidence_score REAL,                               -- Độ tin cậy nhận dạng OCR (0.0 -> 1.0)
-    quality_score    REAL,                               -- Điểm độ rõ nét hình ảnh
-    crop_image_url   TEXT,                               -- Đường dẫn ảnh crop biển số (/static/captures/...)
-    pts_ms           INTEGER,                            -- Mốc mili-giây xuất hiện trong video
-    video_time_str   TEXT,                               -- Định dạng phút:giây trong video (VD: '01:24')
-    timestamp        TEXT,                               -- Thời điểm phát hiện (ISO 8601)
-    speed_kmh        REAL,                               -- Vận tốc ước tính (km/h)
-    video_url        TEXT,                               -- URL phát video làm bằng chứng
-    FOREIGN KEY (job_id) REFERENCES video_jobs (id) ON DELETE CASCADE
-);
-
-CREATE INDEX IF NOT EXISTS idx_plates_job_id ON plates (job_id);
-CREATE INDEX IF NOT EXISTS idx_plates_plate_number ON plates (plate_number);
-CREATE INDEX IF NOT EXISTS idx_plates_timestamp ON plates (timestamp);
+CREATE TABLE IF NOT EXISTS `barrier_events` (
+        `id` VARCHAR(64) NOT NULL,
+        `barrier_id` VARCHAR(64) NOT NULL,
+        `action` VARCHAR(16) NOT NULL,
+        `session_id` VARCHAR(64) NULL,
+        `success` TINYINT(1) NOT NULL DEFAULT 0,
+        `error` TEXT NULL,
+        `triggered_by` VARCHAR(64) NULL,
+        `created_at` VARCHAR(64) NOT NULL,
+        PRIMARY KEY (`id`),
+        INDEX `idx_barrier_event_barrier` (`barrier_id`),
+        INDEX `idx_barrier_event_session` (`session_id`),
+        INDEX `idx_barrier_event_created` (`created_at`)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

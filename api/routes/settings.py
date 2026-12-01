@@ -1,14 +1,12 @@
-"""System settings, storage retention, and database backup endpoints."""
+"""System AI/storage settings and retention endpoints."""
 
 from typing import Any, Dict
 
 from fastapi import APIRouter, Body, HTTPException
-from fastapi.responses import FileResponse
+from pydantic import ValidationError
 
-from src.database.connection import check_db_status
 from src.utils.settings_store import (
     cleanup_storage,
-    create_database_backup,
     get_storage_usage,
     load_settings,
     save_settings,
@@ -25,9 +23,11 @@ def get_settings():
 
 @router.put("")
 def update_settings(payload: Dict[str, Any] = Body(...)):
-    """Persist system settings (parking tariff, AI thresholds, security, retention...)."""
+    """Persist AI thresholds and retention settings."""
     try:
         return save_settings(payload)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors(include_context=False))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Không thể lưu cấu hình: {exc}")
 
@@ -50,28 +50,7 @@ def run_cleanup(payload: Dict[str, Any] | None = Body(None)):
     """
     try:
         return cleanup_storage(payload or load_settings())
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors(include_context=False))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"Dọn dẹp thất bại: {exc}")
-
-
-@router.get("/database/status")
-def get_database_status():
-    """Check active database connectivity and table/record counts."""
-    return check_db_status()
-
-
-@router.get("/database/backup")
-def download_database_backup():
-    """Create and download a .sql backup of the active MySQL database."""
-    try:
-        result = create_database_backup()
-    except RuntimeError as exc:
-        raise HTTPException(status_code=501, detail=str(exc))
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=f"Sao lưu database thất bại: {exc}")
-
-    return FileResponse(
-        path=result["path"],
-        filename=result["filename"],
-        media_type="application/sql",
-    )

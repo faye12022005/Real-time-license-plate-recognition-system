@@ -1,42 +1,23 @@
-"""Persistent system settings, storage usage, cleanup, and database backup helpers."""
+"""Persistent AI/storage settings and media cleanup helpers."""
 
 from __future__ import annotations
 
 import copy
-import datetime as _dt
 import json
 import os
 import shutil
-import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
+from typing import Literal
 
-from config.settings import CAPTURES_DIR, DATA_DIR, DB_PATH, PARKING_DIR, SAMPLES_DIR
+from pydantic import BaseModel, Field, model_validator
+
+from config.settings import CAPTURES_DIR, DATA_DIR, PARKING_DIR, SAMPLES_DIR
 
 SETTINGS_FILE = DATA_DIR / "system_settings.json"
-BACKUP_DIR = DATA_DIR / "backups"
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
-    "parking": {
-        "tariff": {
-            "motorcycle_day": 3000,
-            "motorcycle_night": 6000,
-            "car_first_2h": 20000,
-            "car_extra_hour": 10000,
-            "bicycle_day": 1000,
-            "bicycle_night": 2000,
-            "electric_day": 2000,
-            "electric_night": 4000,
-        },
-        "day_start": "06:00",
-        "night_start": "22:00",
-        "grace_period_minutes": 15,
-        "max_capacity": {
-            "car": 500,
-            "motorcycle": 1500,
-        },
-    },
     "ai": {
         "auto_open_enabled": True,
         "auto_open_min_confidence": 90,
@@ -45,23 +26,42 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "plate_tolerance": 1,
         "evidence_mode": "both",
     },
-    "security": {
-        "blacklist_plates": [],
-        "mismatch_alert": True,
-        "vehicle_type_mismatch_alert": True,
-        "overstay_alert_days": 3,
-    },
     "storage": {
         "auto_cleanup_enabled": False,
         "video_retention_days": 30,
         "crop_retention_days": 90,
     },
-    "building": {
-        "name": "Chung cư Sunrise City - Tháp A",
-        "hotline": "1900 1234",
-        "shift_name": "Ca trực bảo vệ",
-    },
 }
+
+
+class AIConfiguration(BaseModel):
+    auto_open_enabled: bool = True
+    auto_open_min_confidence: int = Field(default=90, ge=70, le=100)
+    barrier_open_seconds: int = Field(default=5, ge=1, le=60)
+    min_confidence: int = Field(default=80, ge=50, le=100)
+    plate_tolerance: int = Field(default=1, ge=0, le=2)
+    evidence_mode: Literal["crop", "full", "both"] = "both"
+
+    @model_validator(mode="after")
+    def check_threshold_order(self):
+        if self.auto_open_min_confidence < self.min_confidence:
+            raise ValueError("Ngưỡng mở barie phải lớn hơn hoặc bằng ngưỡng nhận diện tối thiểu.")
+        return self
+
+
+class StorageConfiguration(BaseModel):
+    auto_cleanup_enabled: bool = False
+    video_retention_days: int = Field(default=30, ge=1, le=365)
+    crop_retention_days: int = Field(default=90, ge=1, le=3650)
+
+
+def validate_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
+    merged = _deep_merge(DEFAULT_SETTINGS, {
+        key: value for key, value in settings.items() if key in DEFAULT_SETTINGS
+    })
+    merged["ai"] = AIConfiguration.model_validate(merged["ai"]).model_dump()
+    merged["storage"] = StorageConfiguration.model_validate(merged["storage"]).model_dump()
+    return merged
 
 
 def _deep_merge(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[str, Any]:
@@ -85,14 +85,20 @@ def load_settings() -> Dict[str, Any]:
             stored = json.load(handle)
         if not isinstance(stored, dict):
             raise ValueError("Settings root must be a JSON object")
-        return _deep_merge(DEFAULT_SETTINGS, stored)
+        merged = _deep_merge(DEFAULT_SETTINGS, stored)
+        # Older files allowed the minimum to exceed the barrier threshold.
+        ai = merged.get("ai", {})
+        ai["auto_open_min_confidence"] = max(
+            ai["auto_open_min_confidence"], ai["min_confidence"],
+        )
+        return validate_settings(merged)
     except Exception:
         return copy.deepcopy(DEFAULT_SETTINGS)
 
 
 def save_settings(settings: Dict[str, Any]) -> Dict[str, Any]:
     """Persist merged settings atomically and return the stored object."""
-    merged = _deep_merge(DEFAULT_SETTINGS, settings or {})
+    merged = validate_settings(_deep_merge(load_settings(), settings or {}))
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     temp_path = SETTINGS_FILE.with_suffix(".tmp")
 
@@ -189,7 +195,7 @@ def _remove_old_files(root: Path, cutoff_ts: float, label: str) -> Dict[str, Any
 
 def cleanup_storage(settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Delete media files older than configured retention windows."""
-    current = settings or load_settings()
+    current = validate_settings(settings or load_settings())
     storage = current.get("storage", {}) if isinstance(current, dict) else {}
     video_days = max(0, int(storage.get("video_retention_days", 30)))
     crop_days = max(0, int(storage.get("crop_retention_days", 90)))
@@ -215,93 +221,4 @@ def cleanup_storage(settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]
         "video_retention_days": video_days,
         "crop_retention_days": crop_days,
         "details": results,
-    }
-
-
-def _sql_literal(value: Any) -> str:
-    """Convert a Python value into a MySQL-compatible SQL literal."""
-    if value is None:
-        return "NULL"
-    if isinstance(value, bool):
-        return "1" if value else "0"
-    if isinstance(value, (int, float)):
-        return str(value)
-    if isinstance(value, (bytes, bytearray, memoryview)):
-        return "X'" + bytes(value).hex() + "'"
-    if isinstance(value, (_dt.datetime, _dt.date, _dt.time)):
-        value = value.isoformat(sep=" ") if isinstance(value, _dt.datetime) else value.isoformat()
-    text = str(value).replace("\\", "\\\\").replace("'", "\\'")
-    return f"'{text}'"
-
-
-def _dump_mysql() -> str:
-    from src.database.connection import get_connection
-    from pymysql.cursors import Cursor
-
-    raw = get_connection()
-    if raw is None:
-        raise RuntimeError("Không kết nối được MySQL để sao lưu")
-
-    lines: List[str] = [
-        "-- SMART ALPR database backup",
-        f"-- Engine: MySQL",
-        f"-- Created: {_dt.datetime.now().isoformat(timespec='seconds')}",
-        "SET NAMES utf8mb4;",
-        "SET FOREIGN_KEY_CHECKS=0;",
-        "",
-    ]
-    try:
-        cur = raw.cursor(Cursor)
-        cur.execute("SHOW TABLES")
-        tables = [row[0] for row in cur.fetchall()]
-        for table in tables:
-            cur.execute(f"SHOW CREATE TABLE `{table}`")
-            create_row = cur.fetchone()
-            if not create_row:
-                continue
-            lines.append(f"-- Table `{table}`")
-            lines.append(str(create_row[1]) + ";")
-            cur.execute(f"SELECT * FROM `{table}`")
-            columns = [desc[0] for desc in cur.description] if cur.description else []
-            rows = cur.fetchall()
-            if columns and rows:
-                column_sql = ", ".join(f"`{col}`" for col in columns)
-                for row in rows:
-                    values = ", ".join(_sql_literal(value) for value in row)
-                    lines.append(f"INSERT INTO `{table}` ({column_sql}) VALUES ({values});")
-            lines.append("")
-        cur.close()
-    finally:
-        raw.close()
-
-    lines.append("SET FOREIGN_KEY_CHECKS=1;")
-    return "\n".join(lines)
-
-
-def _dump_sqlite() -> str:
-    if not DB_PATH.is_file():
-        raise RuntimeError("Không tìm thấy file SQLite để sao lưu")
-    conn = sqlite3.connect(str(DB_PATH))
-    try:
-        return "\n".join(conn.iterdump())
-    finally:
-        conn.close()
-
-
-def create_database_backup() -> Dict[str, Any]:
-    """Create a .sql backup using the active MySQL connection."""
-
-    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
-    timestamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-    backup_path = BACKUP_DIR / f"alpr_backup_{timestamp}.sql"
-
-    content = _dump_mysql()
-
-    backup_path.write_text(content, encoding="utf-8")
-    return {
-        "status": "success",
-        "filename": backup_path.name,
-        "path": str(backup_path),
-        "size_bytes": backup_path.stat().st_size,
-        "size_mb": round(backup_path.stat().st_size / (1024 * 1024), 2),
     }

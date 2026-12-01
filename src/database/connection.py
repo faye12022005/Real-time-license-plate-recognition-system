@@ -91,33 +91,10 @@ SCHEMA = (
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
     """,
     """
-    CREATE TABLE IF NOT EXISTS `resident_vehicles` (
-        `id` VARCHAR(64) NOT NULL,
-        `plate_number` VARCHAR(32) NOT NULL UNIQUE,
-        `plate_display` VARCHAR(32) NOT NULL,
-        `owner_name` VARCHAR(128) NOT NULL,
-        `apartment_number` VARCHAR(64) NOT NULL,
-        `phone_number` VARCHAR(32) DEFAULT '',
-        `vehicle_type` VARCHAR(32) DEFAULT 'car',
-        `rfid_card_id` VARCHAR(64) NULL,
-        `monthly_fee` INT DEFAULT 1200000,
-        `registered_at` VARCHAR(64) NULL,
-        `expiry_date` VARCHAR(64) NULL,
-        `status` VARCHAR(32) DEFAULT 'ACTIVE',
-        `notes` TEXT NULL,
-        `created_at` VARCHAR(64) NULL,
-        `updated_at` VARCHAR(64) NULL,
-        PRIMARY KEY (`id`),
-        INDEX `idx_resident_plate` (`plate_number`)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-    """,
-    """
     CREATE TABLE IF NOT EXISTS `parking_sessions` (
         `id` VARCHAR(64) NOT NULL,
         `plate_number` VARCHAR(32) NOT NULL,
         `plate_display` VARCHAR(32) NOT NULL,
-        `vehicle_type` VARCHAR(32) DEFAULT 'car',
-        `ticket_type` VARCHAR(32) DEFAULT 'GUEST',
         `status` VARCHAR(32) NOT NULL DEFAULT 'PARKED',
         `entry_time` VARCHAR(64) NOT NULL,
         `entry_camera_id` VARCHAR(64) NULL,
@@ -132,9 +109,6 @@ SCHEMA = (
         `exit_plate_crop_url` VARCHAR(512) NULL,
         `exit_plate_number` VARCHAR(32) NULL,
         `is_plate_matched` TINYINT(1) NULL,
-        `resident_id` VARCHAR(64) NULL,
-        `apartment_number` VARCHAR(64) NULL,
-        `resident_name` VARCHAR(128) NULL,
         `duration_minutes` INT DEFAULT 0,
         `parking_fee` INT DEFAULT 0,
         `payment_status` VARCHAR(32) DEFAULT 'UNPAID',
@@ -153,6 +127,7 @@ SCHEMA = (
         `direction` VARCHAR(8) NOT NULL,
         `recording_id` VARCHAR(64) NULL,
         `pts_ms` BIGINT NOT NULL,
+        `confidence` DOUBLE NULL,
         `detected_at` VARCHAR(64) NOT NULL,
         PRIMARY KEY (`record_id`),
         UNIQUE KEY `idx_camera_event_session_direction` (`session_id`, `direction`),
@@ -384,53 +359,6 @@ def connection(database: Optional[str] = None) -> Iterator[Any]:
         conn.close()
 
 
-def check_db_status(database: Optional[str] = None) -> dict[str, Any]:
-    """Inspect database connectivity, engine version, and table record counts."""
-    name = _validate_database_name(database or MYSQL_DATABASE)
-    try:
-        conn = _connect(database=name)
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT VERSION() AS ver")
-                row = cursor.fetchone()
-                version = row.get("ver", "MySQL") if row else "MySQL"
-
-                cursor.execute(
-                    """
-                    SELECT table_name, table_rows
-                    FROM information_schema.tables
-                    WHERE table_schema = %s
-                    """,
-                    (name,),
-                )
-                tables = {r["TABLE_NAME"] if "TABLE_NAME" in r else r.get("table_name", ""): int(r.get("TABLE_ROWS") or r.get("table_rows") or 0) for r in cursor.fetchall()}
-                total_records = sum(tables.values())
-
-            return {
-                "status": "connected",
-                "connected": True,
-                "engine": "MySQL",
-                "server_version": str(version),
-                "database": name,
-                "tables": tables,
-                "total_records": total_records,
-                "message": "Kết nối cơ sở dữ liệu MySQL thành công",
-            }
-        finally:
-            conn.close()
-    except Exception as exc:
-        return {
-            "status": "error",
-            "connected": False,
-            "engine": "MySQL",
-            "server_version": "N/A",
-            "database": name,
-            "tables": {},
-            "total_records": 0,
-            "message": f"Không thể kết nối MySQL: {exc}",
-        }
-
-
 def init_db(database: Optional[str] = None) -> None:
     """Create the database, tables and indexes if they do not exist."""
     name = _validate_database_name(database or MYSQL_DATABASE)
@@ -441,6 +369,13 @@ def init_db(database: Optional[str] = None) -> None:
         with conn.cursor() as cursor:
             for statement in SCHEMA:
                 cursor.execute(statement)
+            cursor.execute("SHOW COLUMNS FROM `parking_camera_events` LIKE 'confidence'")
+            if cursor.fetchone() is None:
+                try:
+                    cursor.execute("ALTER TABLE `parking_camera_events` ADD COLUMN `confidence` DOUBLE NULL")
+                except _import_pymysql().err.OperationalError as exc:
+                    if exc.args[0] != 1060:
+                        raise
             try:
                 cursor.execute("ALTER TABLE `jobs` ADD COLUMN `processed_video_url` TEXT NULL AFTER `video_url`")
             except Exception:
@@ -474,6 +409,24 @@ def init_db(database: Optional[str] = None) -> None:
             cursor.execute("SHOW COLUMNS FROM `plate_records` LIKE 'vehicle_type'")
             if cursor.fetchone() is not None:
                 cursor.execute("ALTER TABLE `plate_records` DROP COLUMN `vehicle_type`")
+            # Resident vehicle registry and vehicle-type classification were removed.
+            cursor.execute("DROP TABLE IF EXISTS `resident_vehicles`")
+            for column in ("vehicle_type", "resident_id", "apartment_number", "resident_name", "ticket_type"):
+                cursor.execute(f"SHOW COLUMNS FROM `parking_sessions` LIKE '{column}'")
+                if cursor.fetchone() is not None:
+                    cursor.execute(f"ALTER TABLE `parking_sessions` DROP COLUMN `{column}`")
+            cursor.execute(
+                "UPDATE `parking_sessions` SET `payment_status` = 'FREE' "
+                "WHERE `payment_status` = 'FREE_RESIDENT'"
+            )
+            cursor.execute(
+                "UPDATE `parking_exceptions` SET `exception_type` = 'MANUAL_CORRECTION' "
+                "WHERE `exception_type` = 'LOST_TICKET'"
+            )
+            cursor.execute(
+                "UPDATE `payment_methods` SET `is_active` = 0 "
+                "WHERE `method_type` IN ('MONTHLY_PASS', 'RFID')"
+            )
             cursor.execute(
                 """
                 SELECT 1
@@ -510,50 +463,3 @@ def init_db(database: Optional[str] = None) -> None:
         raise
     finally:
         conn.close()
-
-
-def check_db_status(database: Optional[str] = None) -> dict[str, Any]:
-    """Inspect database connectivity, engine version, and table record counts."""
-    name = _validate_database_name(database or MYSQL_DATABASE)
-    try:
-        conn = _connect(database=name)
-        try:
-            with conn.cursor() as cursor:
-                cursor.execute("SELECT VERSION() AS ver")
-                row = cursor.fetchone()
-                version = row.get("ver", "MySQL") if row else "MySQL"
-
-                cursor.execute(
-                    """
-                    SELECT table_name, table_rows
-                    FROM information_schema.tables
-                    WHERE table_schema = %s
-                    """,
-                    (name,),
-                )
-                tables = {r["TABLE_NAME"] if "TABLE_NAME" in r else r.get("table_name", ""): int(r.get("TABLE_ROWS") or r.get("table_rows") or 0) for r in cursor.fetchall()}
-                total_records = sum(tables.values())
-
-            return {
-                "status": "connected",
-                "connected": True,
-                "engine": "MySQL",
-                "server_version": str(version),
-                "database": name,
-                "tables": tables,
-                "total_records": total_records,
-                "message": "Kết nối cơ sở dữ liệu MySQL thành công",
-            }
-        finally:
-            conn.close()
-    except Exception as exc:
-        return {
-            "status": "error",
-            "connected": False,
-            "engine": "MySQL",
-            "server_version": "N/A",
-            "database": name,
-            "tables": {},
-            "total_records": 0,
-            "message": f"Không thể kết nối MySQL: {exc}",
-        }

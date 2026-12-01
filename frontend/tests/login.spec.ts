@@ -73,11 +73,6 @@ test.describe('Authenticated Pages', () => {
     await expect(page.locator('h1:has-text("Camera Giám sát")')).toBeVisible({ timeout: 10000 });
   });
 
-  test('should access /residents and show resident vehicles', async ({ page }) => {
-    await page.goto('/residents');
-    await expect(page).toHaveURL(/\/residents/);
-    await expect(page.locator('h1:has-text("Quản lý Xe Cư Dân")')).toBeVisible({ timeout: 10000 });
-  });
 
   test('should logout and redirect to login', async ({ page }) => {
     await page.goto('/parking');

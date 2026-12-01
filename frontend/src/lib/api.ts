@@ -8,7 +8,6 @@ import {
   CameraInput,
   CameraConnectionTest,
   CameraSaveResult,
-  ResidentVehicle,
   ParkingSession,
   ParkingDashboardStats,
   TrainingStatusResponse,
@@ -18,7 +17,6 @@ import {
   SystemSettings,
   StorageUsage,
   CleanupResult,
-  DatabaseStatus,
   ParkingException,
   ParkingExceptionStats,
   ParkingExceptionCreate,
@@ -345,8 +343,6 @@ export const alprApi = {
   getParkingSessions: async (params?: {
     status?: string;
     plate?: string;
-    ticket_type?: string;
-    apartment?: string;
     limit?: number;
   }): Promise<ParkingSession[]> => {
     try {
@@ -386,7 +382,6 @@ export const alprApi = {
   checkInVehicle: async (payload: {
     camera_id?: string;
     plate_number?: string;
-    vehicle_type?: string;
     notes?: string;
   }): Promise<{ status: string; message: string; data: ParkingSession }> => {
     const res = await apiClient.post("/parking/check-in", payload, { timeout: 120000 });
@@ -457,68 +452,6 @@ export const alprApi = {
     return res.data;
   },
 
-  // 18. Danh sách xe cư dân đăng ký
-  getResidents: async (params?: { q?: string; apartment?: string; status?: string }): Promise<ResidentVehicle[]> => {
-    try {
-      const res = await apiClient.get<ResidentVehicle[]>("/parking/residents", { params });
-      return sanitizeArray<ResidentVehicle>(res.data);
-    } catch (err) {
-      return failOrEmpty<ResidentVehicle[]>(err, []);
-    }
-  },
-
-  // 19. Đăng ký mới hoặc cập nhật xe cư dân
-  registerResident: async (payload: Partial<ResidentVehicle>): Promise<ResidentVehicle> => {
-    const res = await apiClient.post<ResidentVehicle>("/parking/residents", payload);
-    return res.data;
-  },
-
-  // 20. Xóa xe cư dân khỏi hệ thống
-  deleteResident: async (residentId: string): Promise<{ status: string; message: string }> => {
-    const res = await apiClient.delete<{ status: string; message: string }>(
-      `/parking/residents/${encodeURIComponent(residentId)}`
-    );
-    return res.data;
-  },
-
-  // 20b. Tải file Excel mẫu đăng ký xe cư dân
-  downloadResidentTemplate: async (): Promise<void> => {
-    const res = await apiClient.get("/parking/residents/template", { responseType: "blob" });
-    const url = window.URL.createObjectURL(new Blob([res.data]));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "resident_vehicles_template.xlsx";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(url);
-  },
-
-  // 20c. Xuất danh sách xe cư dân ra Excel
-  exportResidents: async (): Promise<void> => {
-    const res = await apiClient.get("/parking/residents/export", { responseType: "blob" });
-    const url = window.URL.createObjectURL(new Blob([res.data]));
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "resident_vehicles.xlsx";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    window.URL.revokeObjectURL(url);
-  },
-
-  // 20d. Nhập danh sách xe cư dân từ file Excel
-  importResidents: async (file: File): Promise<{ status: string; imported: number; skipped: number; errors: string[] }> => {
-    const form = new FormData();
-    form.append("file", file);
-    const res = await apiClient.post<{ status: string; imported: number; skipped: number; errors: string[] }>(
-      "/parking/residents/import",
-      form,
-      { headers: { "Content-Type": "multipart/form-data" } }
-    );
-    return res.data;
-  },
-
   // 21. Lấy trạng thái mô hình AI và tiến trình huấn luyện
   getTrainingStatus: async (): Promise<TrainingStatusResponse> => {
     const res = await apiClient.get<TrainingStatusResponse>("/training/status");
@@ -573,13 +506,7 @@ export const alprApi = {
     return res.data;
   },
 
-  // 29. Kiểm tra trạng thái database
-  getDatabaseStatus: async (): Promise<DatabaseStatus> => {
-    const res = await apiClient.get<DatabaseStatus>("/settings/database/status");
-    return res.data;
-  },
-
-  // 30. Lấy danh sách ngoại lệ bãi xe (exception queue)
+  // 29. Lấy danh sách ngoại lệ bãi xe (exception queue)
   getParkingExceptions: async (params?: {
     status?: ExceptionStatus | "ALL";
     exception_type?: ExceptionType | "ALL";
@@ -675,31 +602,6 @@ export const alprApi = {
       return sanitizeArray<ShiftHandover>(res.data);
     } catch (err) {
       return failOrEmpty<ShiftHandover[]>(err, []);
-    }
-  },
-
-  // 30. Tải file backup .sql của database
-  downloadDatabaseBackup: async (): Promise<Blob> => {
-    try {
-      const res = await apiClient.get("/settings/database/backup", {
-        responseType: "blob",
-        timeout: 120000,
-      });
-      return res.data as Blob;
-    } catch (err) {
-      // Lỗi từ backend khi responseType=blob trả về Blob JSON, cần đọc để lấy detail.
-      const error = err as AxiosError;
-      let message = error.message || "Sao lưu database thất bại.";
-      const data = error.response?.data as unknown;
-      if (data instanceof Blob) {
-        try {
-          const parsed = JSON.parse(await data.text());
-          if (parsed?.detail) message = String(parsed.detail);
-        } catch {
-          // Giữ nguyên thông báo gốc nếu không đọc được blob.
-        }
-      }
-      throw new Error(message);
     }
   },
 

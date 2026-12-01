@@ -20,9 +20,7 @@ from src.database.repository import (
     get_parking_session,
     list_cameras,
     list_parking_sessions,
-    list_residents,
     upsert_camera,
-    upsert_resident_vehicle,
 )
 from src.pipeline.camera_connector import CameraConnector
 
@@ -35,12 +33,11 @@ def main():
     print("Tables created in SQLite:", tables)
     assert "parking_sessions" in tables
     assert "cameras" in tables
-    assert "resident_vehicles" in tables
     assert "parking_captures" in tables
     assert "video_jobs" in tables
     assert "plates" in tables
 
-    print("\n--- 2. Registering Test Camera & Resident ---")
+    print("\n--- 2. Registering Test Camera ---")
     upsert_camera({
         "id": "CAM-IN-01",
         "name": "Cổng Vào Làn 1 - Sảnh Chính",
@@ -53,14 +50,6 @@ def main():
         "camera_type": "EXIT",
         "rtsp_url": "test_stream",
     })
-    upsert_resident_vehicle({
-        "id": "RES-TEST-01",
-        "plate_number": "51F88234",
-        "plate_display": "51F-882.34",
-        "owner_name": "Trần Minh Đức",
-        "apartment_number": "A12.05 - Tòa Sapphire",
-        "status": "ACTIVE",
-    })
 
     print("\n--- 3. Testing Vehicle Check-In (Xe vào bãi chung cư) ---")
     session_in = check_in_vehicle(
@@ -69,20 +58,18 @@ def main():
         entry_plate_crop_url="/static/parking/2026-10-22/ENTRY_51F88234_demo_plate.jpg",
         entry_camera_id="CAM-IN-01",
         entry_gate_name="Cổng Vào Làn 1 - Sảnh Chính",
-        vehicle_type="car",
         confidence=0.98,
-        notes="Xe cư dân đi làm về",
+        notes="Xe vào bãi",
     )
     print("Check-in result:")
     print(f"  • ID Phiên đỗ: {session_in['id']}")
-    print(f"  • Biển số: {session_in['plate_display']} ({session_in['ticket_type']})")
-    print(f"  • Căn hộ: {session_in['apartment_number']} - Cư dân: {session_in['resident_name']}")
+    print(f"  • Biển số: {session_in['plate_display']}")
     print(f"  • Giờ vào: {session_in['entry_time']}")
     print(f"  • Ảnh toàn cảnh lúc vào: {session_in['entry_snapshot_url']}")
     print(f"  • Ảnh crop biển số lúc vào: {session_in['entry_plate_crop_url']}")
     print(f"  • Trạng thái: {session_in['status']}")
     assert session_in["status"] == "PARKED"
-    assert session_in["ticket_type"] == "RESIDENT"
+    assert "ticket_type" not in session_in
 
     # Simulate a guest vehicle entering
     guest_in = check_in_vehicle(
@@ -91,12 +78,11 @@ def main():
         entry_plate_crop_url="/static/parking/2026-10-22/ENTRY_30F99988_guest_plate.jpg",
         entry_camera_id="CAM-IN-01",
         entry_gate_name="Cổng Vào Làn 1",
-        vehicle_type="car",
         confidence=0.96,
         notes="Khách đến thăm người thân",
     )
-    print(f"\nKhách vãng lai check-in: {guest_in['plate_display']} ({guest_in['ticket_type']}) - Trạng thái: {guest_in['status']}")
-    assert guest_in["ticket_type"] == "GUEST"
+    print(f"\nKhách vãng lai check-in: {guest_in['plate_display']} - Trạng thái: {guest_in['status']}")
+    assert "ticket_type" not in guest_in
 
     print("\n--- 4. Testing Vehicle Check-Out (Xe ra khỏi bãi chung cư) ---")
     session_out = check_out_vehicle(
@@ -124,8 +110,6 @@ def main():
     print("\n--- 5. Testing Dashboard Stats ---")
     stats = get_parking_dashboard_stats()
     print(f"  • Số xe đang trong bãi hiện tại: {stats['currently_parked']}")
-    print(f"  • Xe cư dân trong bãi: {stats['resident_parked']}")
-    print(f"  • Xe khách trong bãi: {stats['guest_parked']}")
     print(f"  • Lượt vào hôm nay: {stats['entries_today']}")
     print(f"  • Lượt ra hôm nay: {stats['exits_today']}")
     print(f"  • Camera hoạt động: {stats['active_cameras']}/{stats['total_cameras']}")
@@ -144,7 +128,7 @@ def main():
 
     # Clean up all test rows to keep backend database completely clean
     conn = get_connection()
-    for t in ["parking_captures", "parking_sessions", "resident_vehicles", "cameras"]:
+    for t in ["parking_captures", "parking_sessions", "cameras"]:
         conn.execute(f"DELETE FROM {t}")
     conn.commit()
     conn.close()

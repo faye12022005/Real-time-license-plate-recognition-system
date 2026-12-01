@@ -31,6 +31,7 @@ from src.database.repository import (
 from src.utils.image_processing import crop_plate_roi
 from src.utils.plate_validator import format_vietnamese_plate, normalize_plate
 from src.utils.settings_store import load_settings
+from src.utils.gate_automation import apply_gate_automation
 
 
 class CameraConnector:
@@ -203,8 +204,8 @@ class CameraConnector:
                     # Demo plates: keep the operator-supplied value.
                     pass
                 elif fallback_plate:
-                    # Manual plate wins, treated as high confidence.
-                    confidence = 1.0
+                    # Manual corrections have no AI score for barrier automation.
+                    confidence = 0.0
                 else:
                     plate_str = ocr_res.text
                     confidence = ocr_conf
@@ -237,56 +238,9 @@ class CameraConnector:
         gate_name: str,
         ai_settings: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Attach barrier-open decision to a session and emit a realtime event."""
-        if not isinstance(session, dict):
-            return session
-
-        session["auto_barrier_open"] = False
-        if not ai_settings.get("auto_open_enabled", True):
-            session["barrier_reason"] = "Tự động mở barie đang tắt trong cấu hình."
-            return session
-        if session.get("ticket_type") != "RESIDENT":
-            session["barrier_reason"] = "Chỉ tự động mở barie cho xe cư dân."
-            return session
-        if session.get("is_blacklisted"):
-            session["barrier_reason"] = "Biển số nằm trong danh sách đen, không tự động mở barie."
-            return session
-        if direction == "EXIT" and not session.get("is_plate_matched"):
-            session["barrier_reason"] = "Biển số vào/ra không khớp."
-            return session
-
-        try:
-            threshold = float(ai_settings.get("auto_open_min_confidence", 90)) / 100.0
-        except (TypeError, ValueError):
-            threshold = 0.9
-        if float(confidence or 0.0) < threshold:
-            session["barrier_reason"] = (
-                f"Độ tin cậy {float(confidence or 0.0) * 100:.1f}% thấp hơn ngưỡng mở barie "
-                f"{threshold * 100:.0f}%."
-            )
-            return session
-
-        try:
-            open_seconds = max(1, int(ai_settings.get("barrier_open_seconds", 5) or 5))
-        except (TypeError, ValueError):
-            open_seconds = 5
-
-        session["auto_barrier_open"] = True
-        session["barrier_open_seconds"] = open_seconds
-        notify_realtime(
-            "barrier_open",
-            {
-                "session_id": session.get("id"),
-                "plate_number": session.get("plate_number"),
-                "plate_display": session.get("plate_display"),
-                "direction": direction,
-                "gate_name": gate_name,
-                "confidence": round(float(confidence or 0.0) * 100, 1),
-                "duration_seconds": open_seconds,
-                "message": f"Tự động mở barie {open_seconds}s cho xe cư dân {session.get('plate_display')}",
-            },
+        return apply_gate_automation(
+            session, direction, confidence, gate_name, ai_settings, notify_realtime,
         )
-        return session
 
     def process_camera_entry(
         self,
@@ -294,14 +248,13 @@ class CameraConnector:
         frame: Optional[np.ndarray] = None,
         fallback_plate: Optional[str] = None,
         notes: Optional[str] = None,
-        vehicle_type: str = "car",
     ) -> Dict[str, Any]:
         """Execute vehicle entry process (Xe vào bãi chung cư):
 
         1. Takes camera snapshot photo
         2. Detects & recognizes license plate
         3. Saves evidence photo(s) according to the configured evidence mode
-        4. Logs entry time & checks apartment resident database
+        4. Logs entry time
         """
         camera = get_camera(camera_id)
         gate_name = camera.get("name") if camera else "Cổng Vào Làn 1"
@@ -365,7 +318,6 @@ class CameraConnector:
             entry_plate_crop_url=crop_url,
             entry_camera_id=camera_id,
             entry_gate_name=gate_name,
-            vehicle_type=vehicle_type,
             confidence=confidence,
             notes=notes,
         )
@@ -387,7 +339,6 @@ class CameraConnector:
         fallback_plate: Optional[str] = None,
         session_id: Optional[str] = None,
         notes: Optional[str] = None,
-        vehicle_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Execute vehicle exit process (Xe ra khỏi bãi chung cư):
 
@@ -456,7 +407,6 @@ class CameraConnector:
             exit_gate_name=gate_name,
             session_id=session_id,
             notes=notes,
-            exit_vehicle_type=vehicle_type,
         )
 
         session["ocr_confidence"] = confidence

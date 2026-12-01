@@ -1,11 +1,11 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { Sidebar } from "@/components/layout/Sidebar";
 import { NetworkStatusBanner } from "@/components/shared/NetworkStatusBanner";
-import { Loader2, ShieldAlert } from "lucide-react";
+import { Loader2, Menu, ShieldAlert } from "lucide-react";
 
 const PUBLIC_PATHS = ["/login"];
 
@@ -14,6 +14,11 @@ export function ProtectedApp({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const isPublicPath = PUBLIC_PATHS.includes(pathname);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname]);
 
   useEffect(() => {
     if (!isLoading && !user && !isPublicPath) {
@@ -33,10 +38,10 @@ export function ProtectedApp({ children }: { children: React.ReactNode }) {
       <div
         role="status"
         aria-live="polite"
-        className="flex min-h-screen items-center justify-center"
+        className="fixed inset-0 z-50 flex flex-col items-center justify-center gap-3 bg-background p-6 text-center"
       >
         <Loader2 className="h-10 w-10 animate-spin text-primary" aria-hidden="true" />
-        <span className="sr-only">Đang kiểm tra phiên đăng nhập…</span>
+        <p className="text-sm text-content-muted">Đang kiểm tra phiên đăng nhập…</p>
       </div>
     );
   }
@@ -51,11 +56,39 @@ export function ProtectedApp({ children }: { children: React.ReactNode }) {
 
   return (
     <>
-      {/* Navigation Sidebar */}
-      <Sidebar onLogout={logout} />
+      {/* Mobile navigation */}
+      <header className="fixed inset-x-0 top-0 z-40 flex h-14 items-center gap-3 border-b border-border bg-surface px-4 lg:hidden">
+        <button
+          type="button"
+          onClick={() => setMobileNavOpen(true)}
+          aria-label="Mở menu điều hướng"
+          aria-expanded={mobileNavOpen}
+          className="rounded-lg border border-border p-2 text-content-secondary hover:bg-surface-muted"
+        >
+          <Menu className="h-5 w-5" />
+        </button>
+        <span className="font-heading text-sm font-black tracking-tight text-content-primary">ALPR TECH</span>
+      </header>
+
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="absolute inset-0 bg-black/40"
+            onClick={() => setMobileNavOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative h-full">
+            <Sidebar onLogout={logout} />
+          </div>
+        </div>
+      )}
+
+      <div className="hidden lg:block">
+        <Sidebar onLogout={logout} />
+      </div>
 
       {/* Content Workspace */}
-      <main className="flex-1 h-screen max-h-screen overflow-y-auto overflow-x-hidden min-w-0">
+      <main className="flex-1 h-screen max-h-screen overflow-y-auto overflow-x-hidden min-w-0 pt-14 lg:pt-0">
         <div className="max-w-[1600px] w-full mx-auto px-4 lg:px-6 h-full flex flex-col min-h-0">
           <NetworkStatusBanner />
           {children}

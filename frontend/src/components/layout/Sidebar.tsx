@@ -8,17 +8,14 @@ import {
   LayoutDashboard,
   UploadCloud,
   Camera,
-  Database,
   SearchCode,
   ShieldCheck,
   Cpu,
   ChevronRight,
   AlertTriangle,
   Car,
-  Building2,
   SlidersHorizontal,
   Sparkles,
-  ShieldAlert,
   HardDrive,
   ClipboardCheck,
   LogOut,
@@ -44,7 +41,7 @@ const NAV_ITEMS = [
     name: "Quản lý Bãi xe",
     href: "/parking",
     icon: Car,
-    badge: "Smart",
+    badge: null,
   },
   {
     name: "Camera trực tiếp",
@@ -66,11 +63,8 @@ const NAV_ITEMS = [
   },
 ];
 const SETTINGS_SUB_ITEMS = [
-  { id: "parking", name: "Bãi xe & Bảng giá", href: "/settings?tab=parking", icon: Car },
   { id: "ai", name: "AI & Barie", href: "/settings?tab=ai", icon: Sparkles },
-  { id: "security", name: "An ninh", href: "/settings?tab=security", icon: ShieldAlert },
   { id: "storage", name: "Lưu trữ", href: "/settings?tab=storage", icon: HardDrive },
-  { id: "system", name: "Tòa nhà & Database", href: "/settings?tab=system", icon: Database },
 ];
 
 const PARKING_SUB_ITEMS = [
@@ -81,7 +75,7 @@ const PARKING_SUB_ITEMS = [
 function SidebarNav() {
   const pathname = usePathname();
   const searchParams = useSearchParams();
-  const currentTab = searchParams ? searchParams.get("tab") || "parking" : "parking";
+  const currentTab = searchParams ? searchParams.get("tab") || "ai" : "ai";
   const isSettingsPage = pathname === "/settings";
   const isParkingPage = PARKING_SUB_ITEMS.some((sub) => sub.href === pathname);
   const [settingsOpen, setSettingsOpen] = useState(isSettingsPage);
@@ -222,7 +216,6 @@ interface SidebarProps {
 
 export function Sidebar({ onLogout }: SidebarProps) {
   const [engineStatus, setEngineStatus] = useState<"online" | "offline">("offline");
-  const [buildingName, setBuildingName] = useState("Chung cư Sunrise City - Tháp A");
   const { user } = useAuth();
 
   useEffect(() => {
@@ -240,15 +233,6 @@ export function Sidebar({ onLogout }: SidebarProps) {
         });
     void checkHealth();
     const timer = window.setInterval(checkHealth, 15000);
-
-    // Hiển thị tên tòa nhà theo cấu hình hệ thống
-    apiClient
-      .get<{ building?: { name?: string } }>("/settings")
-      .then((res) => {
-        const name = res.data?.building?.name?.trim();
-        if (!cancelled && name) setBuildingName(name);
-      })
-      .catch(() => {});
 
     const handleApiError = (event: Event) => {
       if ((event as CustomEvent).detail?.isNetworkError) setEngineStatus("offline");
@@ -283,8 +267,8 @@ export function Sidebar({ onLogout }: SidebarProps) {
                   2.0
                 </span>
               </div>
-              <p className="max-w-[172px] truncate text-[11px] text-content-muted font-medium" title={buildingName}>
-                {buildingName}
+              <p className="max-w-[172px] truncate text-[11px] text-content-muted font-medium">
+                Chung cư Sunrise City - Tháp A
               </p>
             </div>
           </Link>

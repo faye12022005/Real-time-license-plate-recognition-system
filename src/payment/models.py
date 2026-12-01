@@ -59,7 +59,7 @@ class BarrierStatus(BaseModel):
 class PaymentMethod(BaseModel):
     id: str
     name: str
-    method_type: Literal["CASH", "QR_CODE", "CARD", "RFID", "MONTHLY_PASS", "FREE"]
+    method_type: str
     is_active: int = 1
     config: dict = Field(default_factory=dict)
     created_at: str

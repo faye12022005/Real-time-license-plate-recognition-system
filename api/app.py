@@ -35,10 +35,6 @@ TAGS_METADATA = [
         "description": "📷 **Quản lý Camera cổng bãi xe**: Thêm/sửa/xóa camera RTSP IP hoặc Webcam làn vào/ra và kiểm tra tín hiệu trực tiếp.",
     },
     {
-        "name": "Residents",
-        "description": "🏢 **Quản lý xe cư dân chung cư**: Danh sách đăng ký vé xe tháng theo số phòng/căn hộ (A12.05, Sapphire, Ruby...).",
-    },
-    {
         "name": "Videos",
         "description": "📹 **Luồng tải lên video**: Upload tệp video (.mp4, .mkv, .avi) để phân tích tiến trình kép AI (chuyển mã 20% + nhận diện 80%).",
     },
@@ -56,7 +52,7 @@ TAGS_METADATA = [
     },
     {
         "name": "Settings",
-        "description": "⚙️ **Cấu hình hệ thống**: Bảng giá bãi xe, ngưỡng AI/barie, danh sách đen, lưu trữ và sao lưu database.",
+        "description": "⚙️ **Cấu hình hệ thống**: Ngưỡng AI/barie và thời hạn lưu trữ ảnh, video mẫu.",
     },
     {
         "name": "Health",
@@ -78,10 +74,7 @@ Hệ thống tích hợp **Nhận diện biển số xe tự động (ALPR)** & 
 2. **Camera Cổng Bãi Xe (`/api/v1/parking/cameras`)**:
    - `GET /api/v1/parking/cameras`: Danh sách camera làn xe.
    - `POST /api/v1/parking/cameras/{id}/test`: Kiểm tra kết nối Camera RTSP / Webcam.
-3. **Xe Cư Dân Chung Cư (`/api/v1/parking/residents`)**:
-   - `GET /api/v1/parking/residents`: Xem danh sách xe cư dân đăng ký theo căn hộ.
-   - `POST /api/v1/parking/residents`: Đăng ký thêm xe cho căn hộ mới.
-4. **Luồng Video Upload (`/api/v1/videos`)**:
+3. **Luồng Video Upload (`/api/v1/videos`)**:
    - `POST /api/v1/videos/upload`: Tải lên video test nhận diện biển số xe.
 """
 

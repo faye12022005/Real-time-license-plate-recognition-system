@@ -1,8 +1,8 @@
 """Tạo bộ video kiểm thử cho hàng chờ ngoại lệ bãi xe (P1-4).
 
 Sinh các video mô phỏng camera cổng vào/ra với các tình huống:
-1. Xe cư dân vào (biển rõ, khớp cư dân)
-2. Xe khách vào (biển rõ, khách vãng lai)
+1. Xe thứ nhất vào và ra với biển rõ
+2. Xe thứ hai vào và ra với biển rõ
 3. Biển khó đọc (mờ, nhỏ, ngược sáng)
 4. Xe ra không tìm lượt vào (UNMATCHED_EXIT → ngoại lệ)
 5. Biển vào/ra không khớp (PLATE_MISMATCH → ngoại lệ)
@@ -32,8 +32,8 @@ DURATION_SEC = 5  # mỗi video 5 giây
 
 # Các biển số dùng thử (chuẩn VN, đã canonicalize)
 PLATES = {
-    "resident": "51F88234",      # Cư dân (có trong resident_vehicles)
-    "guest": "30F99988",        # Khách vãng lai
+    "first_car": "51F88234",      # Xe thử nghiệm
+    "second_car": "30F99988",        # Khách vãng lai
     "unmatched_exit": "29A56789",  # Xe ra không tìm lượt vào
     "mismatch_entry": "61A88888",  # Vào với biển A
     "mismatch_exit": "61A88889",   # Ra với biển B (sai 1 số)
@@ -42,40 +42,39 @@ PLATES = {
 
 SCENARIOS = [
     {
-        "name": "resident_entry",
-        "pair": "resident_51F88234",
-        "plate": PLATES["resident"],
+        "name": "first_car_entry",
+        "pair": "first_car_51F88234",
+        "plate": PLATES["first_car"],
         "gate": "Cổng Vào Làn 1",
         "camera": "CAM-IN-01",
         "direction": "ENTRY",
         "exception": None,
-        "resident": {"owner_name": "Cư dân kiểm thử", "apartment_number": "TEST-101"},
-        "description": "Xe cư dân vào bãi, biển rõ, khớp căn hộ.",
+        "description": "Xe vào bãi, biển rõ.",
     },
     {
-        "name": "resident_exit",
-        "pair": "resident_51F88234",
-        "plate": PLATES["resident"],
+        "name": "first_car_exit",
+        "pair": "first_car_51F88234",
+        "plate": PLATES["first_car"],
         "gate": "Cổng Ra Làn 1",
         "camera": "CAM-OUT-01",
         "direction": "EXIT",
         "exception": None,
-        "description": "Xe cư dân ra bãi, biển khớp lượt vào, vé tháng miễn phí.",
+        "description": "Xe ra bãi, biển khớp lượt vào.",
     },
     {
-        "name": "guest_entry",
-        "pair": "guest_30F99988",
-        "plate": PLATES["guest"],
+        "name": "second_car_entry",
+        "pair": "second_car_30F99988",
+        "plate": PLATES["second_car"],
         "gate": "Cổng Vào Làn 1",
         "camera": "CAM-IN-01",
         "direction": "ENTRY",
         "exception": None,
-        "description": "Xe khách vào bãi, biển rõ, ticket GUEST.",
+        "description": "Xe vào bãi, biển rõ.",
     },
     {
-        "name": "guest_exit",
-        "pair": "guest_30F99988",
-        "plate": PLATES["guest"],
+        "name": "second_car_exit",
+        "pair": "second_car_30F99988",
+        "plate": PLATES["second_car"],
         "gate": "Cổng Ra Làn 1",
         "camera": "CAM-OUT-01",
         "direction": "EXIT",
@@ -125,7 +124,7 @@ SCENARIOS = [
     {
         "name": "duplicate_recognition",
         "pair": None,
-        "plate": PLATES["resident"],
+        "plate": PLATES["first_car"],
         "gate": "Cổng Vào Làn 1",
         "camera": "CAM-IN-01",
         "direction": "ENTRY",
@@ -208,7 +207,6 @@ def generate_video(scenario: dict) -> tuple[Path, dict]:
         "direction": scenario["direction"],
         "exception_type": scenario.get("exception"),
         "repeat": int(scenario.get("repeat", 1)),
-        "resident": scenario.get("resident"),
         "description": scenario["description"],
         "duration_seconds": DURATION_SEC,
         "fps": FPS,

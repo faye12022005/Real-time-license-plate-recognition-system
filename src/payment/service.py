@@ -232,17 +232,8 @@ async def process_payment(request: PaymentRequest) -> PaymentResult:
             # Thẻ: tích hợp POS/ngân hàng
             success, external_ref, error = await _process_card_payment(request, method)
 
-        elif method.method_type == "RFID":
-            # RFID: trừ tiền từ thẻ cư dân
-            success, external_ref, error = await _process_rfid_payment(request, method)
-
-        elif method.method_type == "MONTHLY_PASS":
-            # Vé tháng: miễn phí
-            success = True
-            external_ref = "MONTHLY_PASS"
-
         elif method.method_type == "FREE":
-            # Miễn phí: cư dân, xe ưu tiên
+            # Miễn phí theo xác nhận của người vận hành.
             success = True
             external_ref = "FREE"
 
@@ -302,14 +293,6 @@ async def _process_card_payment(request: PaymentRequest, method: Any) -> tuple[b
     import asyncio
     await asyncio.sleep(0.2)
     return True, f"CARD-{uuid.uuid4().hex[:12]}", None
-
-
-async def _process_rfid_payment(request: PaymentRequest, method: Any) -> tuple[bool, Optional[str], Optional[str]]:
-    """Xử lý thanh toán RFID (thẻ cư dân)."""
-    # TODO: Tích hợp với hệ thống thẻ RFID
-    import asyncio
-    await asyncio.sleep(0.1)
-    return True, f"RFID-{uuid.uuid4().hex[:12]}", None
 
 
 def reconcile_payments(start_date: str, end_date: str) -> dict[str, Any]:

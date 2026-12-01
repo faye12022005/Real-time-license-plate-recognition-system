@@ -21,7 +21,7 @@ import {
   LogIn,
   LogOut,
   RefreshCw,
-  Ticket,
+  CircleCheck,
   TriangleAlert,
   UserCheck,
   Wallet,
@@ -29,12 +29,12 @@ import {
 
 const EMPTY_REPORT: ShiftReport = {
   window: { started_at: "", ended_at: "" },
-  entries: { count: 0, resident: 0, guest: 0, by_gate: [] },
-  exits: { count: 0, resident: 0, guest: 0, by_gate: [] },
+  entries: { count: 0, by_gate: [] },
+  exits: { count: 0, by_gate: [] },
   revenue: {
     paid_vnd: 0,
     paid_count: 0,
-    free_resident_count: 0,
+    free_count: 0,
     unpaid_count: 0,
     plate_mismatch_count: 0,
   },
@@ -308,7 +308,6 @@ export default function ParkingShiftPage() {
             <LogIn className="w-4 h-4 text-primary" />
           </div>
           <p className="text-2xl font-black font-heading text-content-primary mt-1">{report.entries.count}</p>
-          <p className="text-[10px] text-content-muted">Cư dân {report.entries.resident} · Khách {report.entries.guest}</p>
         </div>
         <div className="bg-surface border border-border rounded-bento p-4 shadow-bento">
           <div className="flex items-center justify-between text-content-muted">
@@ -316,7 +315,6 @@ export default function ParkingShiftPage() {
             <LogOut className="w-4 h-4 text-amber-600" />
           </div>
           <p className="text-2xl font-black font-heading text-content-primary mt-1">{report.exits.count}</p>
-          <p className="text-[10px] text-content-muted">Cư dân {report.exits.resident} · Khách {report.exits.guest}</p>
         </div>
         <div className="bg-surface border border-border rounded-bento p-4 shadow-bento">
           <div className="flex items-center justify-between text-content-muted">
@@ -337,10 +335,10 @@ export default function ParkingShiftPage() {
         <div className="bg-surface border border-border rounded-bento p-4 shadow-bento">
           <div className="flex items-center justify-between text-content-muted">
             <span className="text-[11px] font-bold uppercase tracking-wider">Miễn phí</span>
-            <Ticket className="w-4 h-4 text-indigo-600" />
+            <CircleCheck className="w-4 h-4 text-indigo-600" />
           </div>
-          <p className="text-2xl font-black font-heading text-content-primary mt-1">{report.revenue.free_resident_count}</p>
-          <p className="text-[10px] text-content-muted">Lượt cư dân</p>
+          <p className="text-2xl font-black font-heading text-content-primary mt-1">{report.revenue.free_count}</p>
+          <p className="text-[10px] text-content-muted">Lượt miễn phí</p>
         </div>
         <div className="bg-surface border border-border rounded-bento p-4 shadow-bento">
           <div className="flex items-center justify-between text-content-muted">
@@ -396,9 +394,7 @@ export default function ParkingShiftPage() {
                 <tr className="border-b border-border text-[11px] font-bold text-content-muted uppercase">
                   <th className="py-2.5 px-3">Biển số</th>
                   <th className="py-2.5 px-3">Giờ vào</th>
-                  <th className="py-2.5 px-3">Loại vé</th>
                   <th className="py-2.5 px-3">Cổng vào</th>
-                  <th className="py-2.5 px-3">Căn hộ</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -408,19 +404,7 @@ export default function ParkingShiftPage() {
                       {session.plate_display}
                     </td>
                     <td className="py-2.5 px-3 text-content-secondary">{session.entry_time}</td>
-                    <td className="py-2.5 px-3">
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
-                          session.ticket_type === "RESIDENT"
-                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                            : "bg-slate-50 border-slate-200 text-slate-700"
-                        }`}
-                      >
-                        {session.ticket_type}
-                      </span>
-                    </td>
                     <td className="py-2.5 px-3 text-content-secondary">{session.entry_gate_name || "—"}</td>
-                    <td className="py-2.5 px-3 text-content-secondary">{session.apartment_number || "—"}</td>
                   </tr>
                 ))}
               </tbody>

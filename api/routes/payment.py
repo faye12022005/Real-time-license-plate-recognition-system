@@ -228,6 +228,8 @@ def create_payment_method_endpoint(
     for field in required:
         if field not in payload:
             raise HTTPException(status_code=422, detail=f"Thiếu trường bắt buộc: {field}")
+    if payload["method_type"] not in {"CASH", "QR_CODE", "CARD", "FREE"}:
+        raise HTTPException(status_code=422, detail="Phương thức thanh toán không được hỗ trợ.")
     return create_payment_method(payload)
 
 

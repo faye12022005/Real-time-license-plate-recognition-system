@@ -185,23 +185,15 @@ def test_plates_records_and_trace(client):
     assert sim_data["plate"]["plate_number"] != ""
 
 
-def test_settings_and_tariffs(client):
-    """Test settings persistence, tariff-driven fee calculation, and storage endpoints."""
+def test_settings_and_fee(client):
+    """Test AI/storage settings persistence and the default parking fee."""
     import copy
-    import datetime
 
     from src.database.repository import calculate_parking_fee
     from src.utils.settings_store import load_settings, save_settings
 
     original = load_settings()
     settings = copy.deepcopy(original)
-    settings["parking"]["tariff"]["motorcycle_day"] = 3500
-    settings["parking"]["tariff"]["motorcycle_night"] = 7000
-    settings["parking"]["tariff"]["car_first_2h"] = 22000
-    settings["parking"]["tariff"]["car_extra_hour"] = 11000
-    settings["parking"]["grace_period_minutes"] = 15
-    settings["parking"]["day_start"] = "06:00"
-    settings["parking"]["night_start"] = "22:00"
     settings["ai"]["plate_tolerance"] = 1
     settings["ai"]["evidence_mode"] = "both"
     save_settings(settings)
@@ -210,21 +202,13 @@ def test_settings_and_tariffs(client):
         res = client.get("/api/v1/settings")
         assert res.status_code == 200
         data = res.json()
-        assert data["parking"]["tariff"]["motorcycle_day"] == 3500
         assert data["ai"]["plate_tolerance"] == 1
+        assert "parking" not in data
 
-        # Day/night motorcycle tickets
-        day = datetime.datetime(2026, 11, 12, 10, 0)
-        night = datetime.datetime(2026, 11, 12, 23, 0)
-        assert calculate_parking_fee("motorcycle", "GUEST", 60, entry_time=day) == 3500
-        assert calculate_parking_fee("motorcycle", "GUEST", 60, entry_time=night) == 7000
-        # Grace period
-        assert calculate_parking_fee("motorcycle", "GUEST", 10, entry_time=day) == 0
-        # Car: first 2h + extra started hour
-        assert calculate_parking_fee("car", "GUEST", 60, entry_time=day) == 22000
-        assert calculate_parking_fee("car", "GUEST", 121, entry_time=day) == 33000
-        # Residents park free
-        assert calculate_parking_fee("car", "RESIDENT", 1000, entry_time=day) == 0
+        # Grace period and default car fee
+        assert calculate_parking_fee(10) == 0
+        assert calculate_parking_fee(60) == 20000
+        assert calculate_parking_fee(121) == 30000
 
         storage_res = client.get("/api/v1/settings/storage")
         assert storage_res.status_code == 200
@@ -232,13 +216,12 @@ def test_settings_and_tariffs(client):
 
         cleanup_res = client.post(
             "/api/v1/settings/cleanup",
-            json={"storage": {"video_retention_days": 36500, "crop_retention_days": 36500}},
+            json={"storage": {"video_retention_days": 365, "crop_retention_days": 3650}},
         )
         assert cleanup_res.status_code == 200
         assert cleanup_res.json()["status"] == "success"
-
-        db_res = client.get("/api/v1/settings/database/status")
-        assert db_res.status_code == 200
-        assert "connected" in db_res.json()
     finally:
         save_settings(original)
+
+
+

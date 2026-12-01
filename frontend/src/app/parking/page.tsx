@@ -9,8 +9,6 @@ import {
   ParkingSession,
   ParkingDashboardStats,
   ParkingCamera,
-  VehicleType,
-  ParkingTicketType,
 } from "@/types";
 import { useRealtimeEvent } from "@/lib/useRealtime";
 import { resolveMediaUrl, seekToPlate } from "@/lib/media";
@@ -29,8 +27,6 @@ import {
   RefreshCw,
   Eye,
   ShieldCheck,
-  Building,
-  User,
   ArrowRight,
   Loader2,
   X,
@@ -87,7 +83,6 @@ export default function ParkingManagementPage() {
 
   // Bộ lọc
   const [statusFilter, setStatusFilter] = useState<string>("ALL");
-  const [ticketFilter, setTicketFilter] = useState<string>("ALL");
   const [searchQuery, setSearchQuery] = useState("");
 
   // Modals
@@ -98,12 +93,11 @@ export default function ParkingManagementPage() {
   const [confirmExitError, setConfirmExitError] = useState<string | null>(null);
   const detailId = selectedSessionForDetail?.id;
   const exitPending = selectedSessionForDetail?.status === "PARKED" && Boolean(selectedSessionForDetail.exit_detected_at);
-  const requiresPayment = Boolean(selectedSessionForDetail && selectedSessionForDetail.ticket_type !== "RESIDENT" && selectedSessionForDetail.parking_fee > 0);
+  const requiresPayment = Boolean(selectedSessionForDetail && selectedSessionForDetail.parking_fee > 0);
 
   // Form Check-in State
   const [checkInCameraId, setCheckInCameraId] = useState("CAM-IN-01");
   const [checkInPlate, setCheckInPlate] = useState("");
-  const [checkInVehicleType, setCheckInVehicleType] = useState<VehicleType>("car");
   const [checkInNotes, setCheckInNotes] = useState("");
   const [checkInFile, setCheckInFile] = useState<File | null>(null);
   const [checkInPreview, setCheckInPreview] = useState<string | null>(null);
@@ -131,7 +125,6 @@ export default function ParkingManagementPage() {
         alprApi.getParkingStats(),
         alprApi.getParkingSessions({
           status: statusFilter === "ALL" ? undefined : statusFilter,
-          ticket_type: ticketFilter === "ALL" ? undefined : ticketFilter,
           plate: searchQuery.trim() || undefined,
         }),
         alprApi.getParkingCameras(),
@@ -148,7 +141,7 @@ export default function ParkingManagementPage() {
 
   useEffect(() => {
     loadData();
-  }, [statusFilter, ticketFilter]);
+  }, [statusFilter]);
 
   useEffect(() => {
     if (!detailId) return;
@@ -179,7 +172,7 @@ export default function ParkingManagementPage() {
     window.setTimeout(() => setSecurityAlert(null), 10000);
   });
 
-  // Thông báo tự động mở barie cho xe cư dân
+  // Thông báo yêu cầu mở barie theo ngưỡng AI.
   useRealtimeEvent<BarrierOpenEvent>("barrier_open", (event) => {
     if (!event) return;
     setBarrierNotice(event);
@@ -235,7 +228,6 @@ export default function ParkingManagementPage() {
         const formData = new FormData();
         formData.append("camera_id", checkInCameraId);
         if (checkInPlate.trim()) formData.append("plate_number", checkInPlate.trim());
-        formData.append("vehicle_type", checkInVehicleType);
         if (checkInNotes.trim()) formData.append("notes", checkInNotes.trim());
         formData.append("file", checkInFile);
         await alprApi.checkInVehicleWithImage(formData);
@@ -246,7 +238,6 @@ export default function ParkingManagementPage() {
         await alprApi.checkInVehicle({
           camera_id: checkInCameraId,
           plate_number: checkInPlate.trim(),
-          vehicle_type: checkInVehicleType,
           notes: checkInNotes.trim() || undefined,
         });
       }
@@ -334,7 +325,7 @@ export default function ParkingManagementPage() {
               <span>Quản lý Bãi Xe Chung Cư</span>
             </h1>
             <p className="text-xs text-content-muted mt-1">
-              Ghi nhận xe ra/vào, chụp ảnh biển số tự động, đối soát vé tháng cư dân và tính cước phí minh bạch
+              Ghi nhận xe ra/vào, chụp ảnh biển số và đối chiếu lượt vào/ra theo thời gian thực
             </p>
           </div>
 
@@ -385,11 +376,7 @@ export default function ParkingManagementPage() {
           <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-status-error" />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-black uppercase tracking-wide text-status-error">
-              {securityAlert.type === "BLACKLIST"
-                ? "Cảnh báo danh sách đen"
-                : securityAlert.type === "VEHICLE_TYPE_MISMATCH"
-                ? "Cảnh báo lệch loại xe"
-                : securityAlert.type === "UNMATCHED_EXIT" || securityAlert.type === "PARKING_CAMERA_ERROR"
+              {securityAlert.type === "UNMATCHED_EXIT" || securityAlert.type === "PARKING_CAMERA_ERROR"
                 ? "Lượt xe cần kiểm tra"
                 : "Cảnh báo lệch biển số"}
             </p>
@@ -422,27 +409,6 @@ export default function ParkingManagementPage() {
         </div>
       )}
 
-      {/* Cảnh báo xe gửi quá số ngày cấu hình */}
-      {stats && (stats.overstay_count ?? 0) > 0 && (
-        <div className="flex flex-wrap items-center gap-3 rounded-bento border border-status-warning/40 bg-status-warning/10 px-4 py-3 shadow-bento">
-          <Clock className="h-4 w-4 shrink-0 text-status-warning" />
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-bold text-content-primary">
-              Có {stats.overstay_count} xe gửi quá {stats.overstay_alert_days ?? 3} ngày
-            </p>
-            <p className="mt-0.5 truncate text-[10px] text-content-muted">
-              {(stats.overstay_sessions || []).slice(0, 6).map((item) => item.plate_display || item.plate_number).join(" • ")}
-            </p>
-          </div>
-          <Link
-            href="/settings"
-            className="rounded-lg border border-status-warning/40 bg-surface px-2.5 py-1.5 text-[10px] font-bold text-status-warning transition-colors hover:bg-status-warning/10"
-          >
-            Cấu hình cảnh báo
-          </Link>
-        </div>
-      )}
-
       {/* KPI Cards Thống Kê Bãi Xe */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* Đang trong bãi */}
@@ -457,8 +423,7 @@ export default function ParkingManagementPage() {
             {stats ? stats.currently_parked : "--"}
           </div>
           <p className="text-[11px] text-content-muted">
-            <span className="font-semibold text-primary">{stats?.resident_parked ?? 0}</span> xe cư dân •{" "}
-            <span className="font-semibold text-content-primary">{stats?.guest_parked ?? 0}</span> xe khách
+            Xe đang gửi trong bãi
           </p>
         </div>
 
@@ -506,7 +471,7 @@ export default function ParkingManagementPage() {
             {stats ? stats.revenue_today_vnd.toLocaleString("vi-VN") : "--"} <span className="text-xs font-bold text-content-muted">đ</span>
           </div>
           <p className="text-[11px] text-content-muted">
-            {stats?.total_registered_residents ?? 0} xe cư dân đăng ký vé tháng
+            Cước phí thu tại cổng ra theo thời lượng gửi xe
           </p>
         </div>
       </div>
@@ -521,7 +486,7 @@ export default function ParkingManagementPage() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm theo biển số xe hoặc số căn hộ (VD: 51F, A12.05)..."
+              placeholder="Tìm theo biển số xe (VD: 51F-882.34)..."
               className="w-full pl-9 pr-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary placeholder:text-content-muted focus:outline-none focus:border-primary font-mono"
             />
           </div>
@@ -539,20 +504,6 @@ export default function ParkingManagementPage() {
               <option value="ALL">Tất cả phiên</option>
               <option value="PARKED">Đang trong bãi (PARKED)</option>
               <option value="COMPLETED">Đã rời bãi (COMPLETED)</option>
-            </select>
-          </div>
-
-          {/* Filter Loại vé */}
-          <div className="flex items-center gap-1.5">
-            <span className="text-xs font-semibold text-content-muted">Loại vé:</span>
-            <select
-              value={ticketFilter}
-              onChange={(e) => setTicketFilter(e.target.value)}
-              className="text-xs bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary font-medium"
-            >
-              <option value="ALL">Tất cả vé</option>
-              <option value="RESIDENT">Cư dân chung cư</option>
-              <option value="GUEST">Khách vãng lai</option>
             </select>
           </div>
 
@@ -586,7 +537,6 @@ export default function ParkingManagementPage() {
                 <tr className="border-b border-border text-[11px] font-bold text-content-muted uppercase bg-surface-muted/60">
                   <th className="py-3 px-3">Ảnh Xe Vào</th>
                   <th className="py-3 px-3">Biển Số Xe</th>
-                  <th className="py-3 px-3">Đối Tượng</th>
                   <th className="py-3 px-3">Thời Gian Vào</th>
                   <th className="py-3 px-3">Thời Gian Ra</th>
                   <th className="py-3 px-3">Thời Lượng</th>
@@ -600,7 +550,6 @@ export default function ParkingManagementPage() {
                 {sessions.map((item) => {
                   const isParked = item.status === "PARKED";
                   const awaitingExit = isParked && Boolean(item.exit_detected_at);
-                  const isResident = item.ticket_type === "RESIDENT";
                   const isMatch = item.is_plate_matched === 1;
 
                   return (
@@ -632,24 +581,7 @@ export default function ParkingManagementPage() {
                           <span className="font-mono font-bold text-xs bg-slate-100 px-2 py-0.5 rounded border border-slate-200 text-content-primary">
                             {item.plate_display || item.plate_number}
                           </span>
-                          <p className="text-[10px] text-content-muted capitalize">{item.vehicle_type}</p>
                         </div>
-                      </td>
-
-                      {/* Đối tượng */}
-                      <td className="py-3 px-3">
-                        {isResident ? (
-                          <div className="space-y-0.5">
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-primary border border-blue-200">
-                              <Building className="w-3 h-3" /> Cư Dân
-                            </span>
-                            <p className="text-[10px] text-content-muted font-medium">{item.apartment_number}</p>
-                          </div>
-                        ) : (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-content-secondary border border-slate-200">
-                            Khách vãng lai
-                          </span>
-                        )}
                       </td>
 
                       {/* Thời gian vào */}
@@ -701,13 +633,7 @@ export default function ParkingManagementPage() {
 
                       {/* Cước phí */}
                       <td className="py-3 px-3 font-mono font-bold text-xs text-content-primary">
-                        {isResident ? (
-                          <span className="text-[11px] font-semibold text-primary bg-primary-light px-2 py-0.5 rounded border border-primary-border">
-                            Vé tháng
-                          </span>
-                        ) : (
-                          <span>{item.parking_fee.toLocaleString("vi-VN")} đ</span>
-                        )}
+                        <span>{item.parking_fee.toLocaleString("vi-VN")} đ</span>
                       </td>
 
                       {/* Trạng thái */}
@@ -869,23 +795,6 @@ export default function ParkingManagementPage() {
                     className="w-full text-xs font-mono bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary uppercase"
                   />
                 </div>
-
-                {/* Loại xe */}
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-content-primary">
-                    Loại xe:
-                  </label>
-                  <select
-                    value={checkInVehicleType}
-                    onChange={(e) => setCheckInVehicleType(e.target.value as VehicleType)}
-                    className="w-full text-xs bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary"
-                  >
-                    <option value="car">Ô tô con</option>
-                    <option value="motorcycle">Xe máy</option>
-                    <option value="truck">Xe tải</option>
-                    <option value="bus">Xe khách</option>
-                  </select>
-                </div>
               </div>
 
               {/* Ghi chú */}
@@ -989,16 +898,6 @@ export default function ParkingManagementPage() {
                     </span>
                   </div>
                   <div className="flex justify-between items-center pb-2 border-b border-border/80">
-                    <span className="text-content-muted">Loại vé:</span>
-                    <span className="font-semibold text-content-primary">
-                      {checkOutSuccessResult.ticket_type === "RESIDENT" ? (
-                        <span className="text-primary font-bold">Cư dân ({checkOutSuccessResult.apartment_number})</span>
-                      ) : (
-                        "Khách vãng lai"
-                      )}
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center pb-2 border-b border-border/80">
                     <span className="text-content-muted">Thời lượng gửi:</span>
                     <span className="font-mono text-content-primary">
                       {Math.floor(checkOutSuccessResult.duration_minutes / 60)} giờ {checkOutSuccessResult.duration_minutes % 60} phút
@@ -1021,9 +920,7 @@ export default function ParkingManagementPage() {
                   <div className="flex justify-between items-center pt-1 text-sm font-bold">
                     <span className="text-content-primary">Cước phí cần thu:</span>
                     <span className="text-primary text-base font-mono">
-                      {checkOutSuccessResult.ticket_type === "RESIDENT"
-                        ? "0 đ (Miễn phí cư dân)"
-                        : `${checkOutSuccessResult.parking_fee.toLocaleString("vi-VN")} đ`}
+                      {checkOutSuccessResult.parking_fee.toLocaleString("vi-VN")} đ
                     </span>
                   </div>
                 </div>
@@ -1282,26 +1179,12 @@ export default function ParkingManagementPage() {
               </div>
             </div>
 
-            {/* Thông tin Căn hộ & Cước phí */}
+            {/* Thông tin Cước phí */}
             <div className="p-3.5 bg-surface-muted rounded-xl border border-border grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <p className="text-content-muted">Loại khách hàng:</p>
-                <p className="font-bold text-content-primary text-sm mt-0.5">
-                  {selectedSessionForDetail.ticket_type === "RESIDENT" ? (
-                    <span className="text-primary flex items-center gap-1">
-                      <Building className="w-4 h-4" /> Căn hộ {selectedSessionForDetail.apartment_number} ({selectedSessionForDetail.resident_name || "Cư dân"})
-                    </span>
-                  ) : (
-                    "Khách vãng lai"
-                  )}
-                </p>
-              </div>
               <div>
                 <p className="text-content-muted">Cước phí gửi xe:</p>
                 <p className="font-bold text-primary font-mono text-sm mt-0.5">
-                  {selectedSessionForDetail.ticket_type === "RESIDENT"
-                    ? "Miễn phí (Vé tháng cư dân)"
-                    : `${selectedSessionForDetail.parking_fee.toLocaleString("vi-VN")} đ`}
+                  {selectedSessionForDetail.parking_fee.toLocaleString("vi-VN")} đ
                 </p>
               </div>
             </div>

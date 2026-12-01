@@ -12,7 +12,7 @@ export function RouteLoading({
   text?: string;
 }) {
   return (
-    <div className="min-h-[60vh] flex flex-col items-center justify-center space-y-3">
+    <div role="status" aria-live="polite" className="flex min-h-[100dvh] w-full flex-col items-center justify-center space-y-3 p-6 text-center">
       <div className="w-12 h-12 rounded-2xl bg-primary-light border border-primary-border text-primary flex items-center justify-center animate-pulse">
         <Cpu className="w-6 h-6 animate-spin text-primary" />
       </div>

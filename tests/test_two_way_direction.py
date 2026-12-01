@@ -30,7 +30,6 @@ def context(monkeypatch, tmp_path):
         if hasattr(settings_store, name):
             monkeypatch.setattr(settings_store, name, folder)
     monkeypatch.setattr(settings_store, "SETTINGS_FILE", tmp_path / "settings.json")
-    monkeypatch.setattr(settings_store, "BACKUP_DIR", tmp_path / "backups")
 
     # Create test admin user and token
     user_id = f"USR-TEST-{uuid.uuid4().hex[:8]}"

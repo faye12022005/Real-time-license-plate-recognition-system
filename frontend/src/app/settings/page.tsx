@@ -1,67 +1,37 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState, Suspense } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useState, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { alprApi } from "@/lib/api";
 import {
   AISettings,
-  BuildingSettings,
   CleanupResult,
-  DatabaseStatus,
-  ParkingSettings,
-  ParkingTariffSettings,
-  SecuritySettings,
   StorageSettings,
   StorageUsage,
   SystemSettings,
 } from "@/types";
 import {
   AlertTriangle,
-  Bike,
   Building2,
   Car,
   CheckCircle2,
-  Database,
-  Download,
-  Gauge,
   HardDrive,
   Loader2,
   RefreshCw,
   Save,
-  ShieldAlert,
   SlidersHorizontal,
   Sparkles,
   Trash2,
-  Zap,
 } from "lucide-react";
 
-type SettingsTab = "parking" | "ai" | "security" | "storage" | "system";
+type SettingsTab = "ai" | "storage";
 
 const TABS: Array<{ id: SettingsTab; label: string; icon: React.ElementType }> = [
-  { id: "parking", label: "Bãi xe & Bảng giá", icon: Car },
   { id: "ai", label: "AI & Barie", icon: Sparkles },
-  { id: "security", label: "An ninh", icon: ShieldAlert },
   { id: "storage", label: "Lưu trữ", icon: HardDrive },
-  { id: "system", label: "Tòa nhà & Database", icon: Database },
 ];
 
 const FALLBACK_SETTINGS: SystemSettings = {
-  parking: {
-    tariff: {
-      motorcycle_day: 3000,
-      motorcycle_night: 6000,
-      car_first_2h: 20000,
-      car_extra_hour: 10000,
-      bicycle_day: 1000,
-      bicycle_night: 2000,
-      electric_day: 2000,
-      electric_night: 4000,
-    },
-    day_start: "06:00",
-    night_start: "22:00",
-    grace_period_minutes: 15,
-    max_capacity: { car: 500, motorcycle: 1500 },
-  },
   ai: {
     auto_open_enabled: true,
     auto_open_min_confidence: 90,
@@ -70,21 +40,10 @@ const FALLBACK_SETTINGS: SystemSettings = {
     plate_tolerance: 1,
     evidence_mode: "both",
   },
-  security: {
-    blacklist_plates: [],
-    mismatch_alert: true,
-    vehicle_type_mismatch_alert: true,
-    overstay_alert_days: 3,
-  },
   storage: {
     auto_cleanup_enabled: false,
     video_retention_days: 30,
     crop_retention_days: 90,
-  },
-  building: {
-    name: "Chung cư Sunrise City - Tháp A",
-    hotline: "1900 1234",
-    shift_name: "Ca trực bảo vệ",
   },
 };
 
@@ -93,26 +52,11 @@ const INPUT_CLASS =
 const LABEL_CLASS =
   "text-[10px] font-bold uppercase tracking-[0.12em] text-content-muted";
 
-function formatVnd(value: number): string {
-  return new Intl.NumberFormat("vi-VN").format(Number.isFinite(value) ? value : 0) + " đ";
-}
-
 function formatBytes(bytes: number): string {
   if (!bytes) return "0 B";
   const units = ["B", "KB", "MB", "GB", "TB"];
   const index = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
   return `${(bytes / 1024 ** index).toFixed(index === 0 ? 0 : 1)} ${units[index]}`;
-}
-
-function parseBlacklist(text: string): string[] {
-  return Array.from(
-    new Set(
-      text
-        .split(/[\n,;]+/)
-        .map((item) => item.trim().toUpperCase())
-        .filter(Boolean)
-    )
-  );
 }
 
 function Field({
@@ -124,10 +68,13 @@ function Field({
   hint?: string;
   children: React.ReactNode;
 }) {
+  const id = useId();
   return (
     <div className="space-y-1.5">
-      <label className={LABEL_CLASS}>{label}</label>
-      {children}
+      <label id={id} className={LABEL_CLASS}>{label}</label>
+      {React.isValidElement(children) && (typeof children.type === "string") && ["input", "select"].includes(children.type)
+        ? React.cloneElement(children as React.ReactElement<Record<string, unknown>>, { "aria-labelledby": id })
+        : children}
       {hint ? <p className="text-[10px] leading-relaxed text-content-muted">{hint}</p> : null}
     </div>
   );
@@ -154,14 +101,15 @@ function Toggle({
         type="button"
         role="switch"
         aria-checked={checked}
+        aria-label={title}
         onClick={() => onChange(!checked)}
-        className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${
+        className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
           checked ? "bg-primary" : "bg-slate-300"
         }`}
       >
         <span
-          className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-            checked ? "translate-x-[18px]" : "translate-x-0.5"
+          className={`absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
+            checked ? "translate-x-4" : "translate-x-0"
           }`}
         />
       </button>
@@ -195,16 +143,14 @@ function SettingsContent() {
   const searchParams = useSearchParams();
   const tabParam = searchParams ? (searchParams.get("tab") as SettingsTab | null) : null;
   const activeTab: SettingsTab =
-    tabParam && ["parking", "ai", "security", "storage", "system"].includes(tabParam)
-      ? tabParam
-      : "parking";
+    tabParam && ["ai", "storage"].includes(tabParam) ? tabParam : "ai";
   const currentTabMeta = TABS.find((t) => t.id === activeTab) || TABS[0];
   const CurrentIcon = currentTabMeta.icon;
   const [settings, setSettings] = useState<SystemSettings>(FALLBACK_SETTINGS);
   const [initialSnapshot, setInitialSnapshot] = useState("");
-  const [blacklistText, setBlacklistText] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [notice, setNotice] = useState<{ type: "success" | "error"; message: string } | null>(null);
 
   const [storage, setStorage] = useState<StorageUsage | null>(null);
@@ -212,22 +158,9 @@ function SettingsContent() {
   const [cleanupLoading, setCleanupLoading] = useState(false);
   const [cleanupResult, setCleanupResult] = useState<CleanupResult | null>(null);
 
-  const [dbStatus, setDbStatus] = useState<DatabaseStatus | null>(null);
-  const [dbLoading, setDbLoading] = useState(false);
-  const [backupLoading, setBackupLoading] = useState(false);
-
   const applySettings = useCallback((next: SystemSettings) => {
     setSettings(next);
-    setBlacklistText((next.security.blacklist_plates || []).join("\n"));
-    setInitialSnapshot(
-      JSON.stringify({
-        ...next,
-        security: {
-          ...next.security,
-          blacklist_plates: next.security.blacklist_plates || [],
-        },
-      })
-    );
+    setInitialSnapshot(JSON.stringify(next));
   }, []);
 
   const loadSettings = useCallback(async () => {
@@ -235,12 +168,13 @@ function SettingsContent() {
     try {
       const data = await alprApi.getSettings();
       applySettings(data);
+      setLoadFailed(false);
     } catch (error: any) {
       setNotice({
         type: "error",
         message: error?.message || "Không thể tải cấu hình từ Backend.",
       });
-      applySettings(FALLBACK_SETTINGS);
+      setLoadFailed(true);
     } finally {
       setIsLoading(false);
     }
@@ -260,25 +194,10 @@ function SettingsContent() {
     }
   }, []);
 
-  const loadDatabaseStatus = useCallback(async () => {
-    setDbLoading(true);
-    try {
-      setDbStatus(await alprApi.getDatabaseStatus());
-    } catch (error: any) {
-      setNotice({
-        type: "error",
-        message: error?.message || "Không thể kiểm tra kết nối database.",
-      });
-    } finally {
-      setDbLoading(false);
-    }
-  }, []);
-
   useEffect(() => {
     void loadSettings();
     void loadStorage();
-    void loadDatabaseStatus();
-  }, [loadSettings, loadStorage, loadDatabaseStatus]);
+  }, [loadSettings, loadStorage]);
 
   useEffect(() => {
     if (!notice) return;
@@ -286,65 +205,33 @@ function SettingsContent() {
     return () => window.clearTimeout(timer);
   }, [notice]);
 
-  const currentSnapshot = useMemo(
-    () =>
-      JSON.stringify({
-        ...settings,
-        security: {
-          ...settings.security,
-          blacklist_plates: parseBlacklist(blacklistText),
-        },
-      }),
-    [settings, blacklistText]
-  );
+  const currentSnapshot = useMemo(() => JSON.stringify(settings), [settings]);
 
   const isDirty = Boolean(initialSnapshot) && currentSnapshot !== initialSnapshot;
 
-  const updateParking = (patch: Partial<ParkingSettings>) => {
-    setSettings((prev) => ({ ...prev, parking: { ...prev.parking, ...patch } }));
-  };
-
-  const updateTariff = (patch: Partial<ParkingTariffSettings>) => {
-    setSettings((prev) => ({
-      ...prev,
-      parking: { ...prev.parking, tariff: { ...prev.parking.tariff, ...patch } },
-    }));
-  };
-
   const updateAI = (patch: Partial<AISettings>) => {
-    setSettings((prev) => ({ ...prev, ai: { ...prev.ai, ...patch } }));
-  };
-
-  const updateSecurity = (patch: Partial<SecuritySettings>) => {
-    setSettings((prev) => ({ ...prev, security: { ...prev.security, ...patch } }));
+    setSettings((prev) => {
+      const ai = { ...prev.ai, ...patch };
+      ai.auto_open_min_confidence = Math.max(ai.auto_open_min_confidence, ai.min_confidence);
+      return { ...prev, ai };
+    });
   };
 
   const updateStorageSettings = (patch: Partial<StorageSettings>) => {
     setSettings((prev) => ({ ...prev, storage: { ...prev.storage, ...patch } }));
   };
 
-  const updateBuilding = (patch: Partial<BuildingSettings>) => {
-    setSettings((prev) => ({ ...prev, building: { ...prev.building, ...patch } }));
-  };
-
   const persist = async (): Promise<SystemSettings | null> => {
     setIsSaving(true);
     try {
-      const payload: SystemSettings = {
-        ...settings,
-        security: {
-          ...settings.security,
-          blacklist_plates: parseBlacklist(blacklistText),
-        },
-      };
-      const saved = await alprApi.updateSettings(payload);
+      const saved = await alprApi.updateSettings(settings);
       applySettings(saved);
       setNotice({ type: "success", message: "Đã lưu cấu hình hệ thống." });
       return saved;
     } catch (error: any) {
       setNotice({
         type: "error",
-        message: error?.message || "Lưu cấu hình thất bại.",
+        message: error?.response?.data?.detail?.[0]?.msg || error?.message || "Lưu cấu hình thất bại.",
       });
       return null;
     } finally {
@@ -356,14 +243,7 @@ function SettingsContent() {
     setCleanupLoading(true);
     setCleanupResult(null);
     try {
-      const payload: SystemSettings = {
-        ...settings,
-        security: {
-          ...settings.security,
-          blacklist_plates: parseBlacklist(blacklistText),
-        },
-      };
-      const result = await alprApi.cleanupStorage(payload);
+      const result = await alprApi.cleanupStorage(settings);
       setCleanupResult(result);
       setNotice({ type: "success", message: result.message });
       await loadStorage();
@@ -376,31 +256,6 @@ function SettingsContent() {
       setCleanupLoading(false);
     }
   };
-
-  const handleBackup = async () => {
-    setBackupLoading(true);
-    try {
-      const blob = await alprApi.downloadDatabaseBackup();
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `alpr_backup_${new Date().toISOString().slice(0, 10)}.sql`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      URL.revokeObjectURL(url);
-      setNotice({ type: "success", message: "Đã tạo và tải file backup database." });
-    } catch (error: any) {
-      setNotice({
-        type: "error",
-        message: error?.message || "Sao lưu database thất bại.",
-      });
-    } finally {
-      setBackupLoading(false);
-    }
-  };
-
-  const totalCapacity = settings.parking.max_capacity.car + settings.parking.max_capacity.motorcycle;
 
   return (
     <div className="space-y-5 pb-10">
@@ -419,11 +274,11 @@ function SettingsContent() {
               </span>
             </div>
             <p className="mt-1 text-xs text-content-muted">
-              Bảng giá bãi xe, ngưỡng AI, an ninh, lưu trữ và thông tin tòa nhà.
+              Ngưỡng AI, tự động mở barie và thời hạn lưu trữ media.
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex w-full flex-wrap items-center justify-end gap-2 sm:w-auto">
             {isDirty ? (
               <span className="rounded-full border border-status-warning/30 bg-status-warning/10 px-2.5 py-1 text-[10px] font-bold text-status-warning">
                 Có thay đổi chưa lưu
@@ -432,8 +287,8 @@ function SettingsContent() {
             <button
               type="button"
               onClick={() => void persist()}
-              disabled={isSaving || isLoading}
-              className="flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60 shadow-sm"
+              disabled={isSaving || isLoading || loadFailed || cleanupLoading}
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-primary px-4 text-xs font-bold text-white shadow-sm transition-colors hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
             >
               {isSaving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               Lưu cấu hình
@@ -444,6 +299,7 @@ function SettingsContent() {
 
       {notice ? (
         <div
+          role="status"
           className={`flex items-start gap-2 rounded-xl border px-4 py-3 text-xs font-semibold ${
             notice.type === "success"
               ? "border-status-success/30 bg-status-success/10 text-status-success"
@@ -459,204 +315,17 @@ function SettingsContent() {
         </div>
       ) : null}
 
-      <div className="w-full space-y-5">
+      {loadFailed && (
+            <button type="button" disabled={isLoading} onClick={() => void loadSettings()} className="pointer-events-auto inline-flex h-10 items-center gap-2 rounded-lg border border-border px-4 text-xs font-semibold">
+              Tải lại cấu hình
+            </button>
+      )}
+      <fieldset disabled={isSaving || cleanupLoading || loadFailed} className="min-w-0 w-full space-y-5">
           {isLoading ? (
             <div className="flex items-center justify-center gap-2 rounded-bento border border-border bg-surface p-12 text-xs text-content-muted shadow-bento">
               <Loader2 className="h-4 w-4 animate-spin" />
               Đang tải cấu hình...
             </div>
-          ) : null}
-
-          {!isLoading && activeTab === "parking" ? (
-            <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
-                  <div className="flex items-center gap-2 text-xs font-bold text-content-primary">
-                    <Bike className="h-4 w-4 text-primary" /> Xe máy
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field label="Giá ban ngày">
-                      <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.motorcycle_day}
-                        onChange={(event) => updateTariff({ motorcycle_day: Number(event.target.value) })}
-                      />
-                      <p className="mt-1 text-[10px] text-content-muted">{formatVnd(settings.parking.tariff.motorcycle_day)}</p>
-                    </Field>
-                    <Field label="Giá ban đêm">
-                      <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.motorcycle_night}
-                        onChange={(event) => updateTariff({ motorcycle_night: Number(event.target.value) })}
-                      />
-                      <p className="mt-1 text-[10px] text-content-muted">{formatVnd(settings.parking.tariff.motorcycle_night)}</p>
-                    </Field>
-                  </div>
-                </div>
-
-                <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
-                  <div className="flex items-center gap-2 text-xs font-bold text-content-primary">
-                    <Car className="h-4 w-4 text-primary" /> Ô tô
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field label="2 giờ đầu">
-                      <input
-                        type="number"
-                        min={0}
-                        step={1000}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.car_first_2h}
-                        onChange={(event) => updateTariff({ car_first_2h: Number(event.target.value) })}
-                      />
-                      <p className="mt-1 text-[10px] text-content-muted">{formatVnd(settings.parking.tariff.car_first_2h)}</p>
-                    </Field>
-                    <Field label="Mỗi giờ tiếp theo">
-                      <input
-                        type="number"
-                        min={0}
-                        step={1000}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.car_extra_hour}
-                        onChange={(event) => updateTariff({ car_extra_hour: Number(event.target.value) })}
-                      />
-                      <p className="mt-1 text-[10px] text-content-muted">{formatVnd(settings.parking.tariff.car_extra_hour)}</p>
-                    </Field>
-                  </div>
-                </div>
-
-                <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
-                  <div className="flex items-center gap-2 text-xs font-bold text-content-primary">
-                    <Bike className="h-4 w-4 text-status-info" /> Xe đạp
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field label="Giá ban ngày">
-                      <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.bicycle_day}
-                        onChange={(event) => updateTariff({ bicycle_day: Number(event.target.value) })}
-                      />
-                    </Field>
-                    <Field label="Giá ban đêm">
-                      <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.bicycle_night}
-                        onChange={(event) => updateTariff({ bicycle_night: Number(event.target.value) })}
-                      />
-                    </Field>
-                  </div>
-                </div>
-
-                <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
-                  <div className="flex items-center gap-2 text-xs font-bold text-content-primary">
-                    <Zap className="h-4 w-4 text-status-warning" /> Xe điện
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <Field label="Giá ban ngày">
-                      <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.electric_day}
-                        onChange={(event) => updateTariff({ electric_day: Number(event.target.value) })}
-                      />
-                    </Field>
-                    <Field label="Giá ban đêm">
-                      <input
-                        type="number"
-                        min={0}
-                        step={500}
-                        className={INPUT_CLASS}
-                        value={settings.parking.tariff.electric_night}
-                        onChange={(event) => updateTariff({ electric_night: Number(event.target.value) })}
-                      />
-                    </Field>
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <Field label="Bắt đầu ca ngày" hint="Mốc chuyển từ giá đêm sang giá ngày.">
-                  <input
-                    type="time"
-                    className={INPUT_CLASS}
-                    value={settings.parking.day_start}
-                    onChange={(event) => updateParking({ day_start: event.target.value })}
-                  />
-                </Field>
-                <Field label="Bắt đầu ca đêm" hint="Mốc chuyển từ giá ngày sang giá đêm.">
-                  <input
-                    type="time"
-                    className={INPUT_CLASS}
-                    value={settings.parking.night_start}
-                    onChange={(event) => updateParking({ night_start: event.target.value })}
-                  />
-                </Field>
-                <Field label="Miễn phí (Grace period)" hint="Số phút miễn phí nếu xe vào và ra trong cùng khung.">
-                  <div className="relative">
-                    <input
-                      type="number"
-                      min={0}
-                      max={120}
-                      className={INPUT_CLASS}
-                      value={settings.parking.grace_period_minutes}
-                      onChange={(event) => updateParking({ grace_period_minutes: Number(event.target.value) })}
-                    />
-                    <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-content-muted">
-                      phút
-                    </span>
-                  </div>
-                </Field>
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <Field label="Sức chứa tối đa - Ô tô">
-                  <input
-                    type="number"
-                    min={0}
-                    className={INPUT_CLASS}
-                    value={settings.parking.max_capacity.car}
-                    onChange={(event) =>
-                      updateParking({
-                        max_capacity: { ...settings.parking.max_capacity, car: Number(event.target.value) },
-                      })
-                    }
-                  />
-                </Field>
-                <Field label="Sức chứa tối đa - Xe máy">
-                  <input
-                    type="number"
-                    min={0}
-                    className={INPUT_CLASS}
-                    value={settings.parking.max_capacity.motorcycle}
-                    onChange={(event) =>
-                      updateParking({
-                        max_capacity: { ...settings.parking.max_capacity, motorcycle: Number(event.target.value) },
-                      })
-                    }
-                  />
-                </Field>
-              </div>
-
-              <div className="flex items-center gap-2 rounded-xl border border-primary-border bg-primary-light/60 px-4 py-3 text-[11px] text-content-secondary">
-                <Gauge className="h-4 w-4 text-primary" />
-                Tổng sức chứa cấu hình: <strong className="text-content-primary">{totalCapacity.toLocaleString("vi-VN")}</strong> chỗ đỗ.
-                Dashboard sẽ cảnh báo khi tỷ lệ lấp đầy vượt 85%.
-              </div>
-            </section>
           ) : null}
 
           {!isLoading && activeTab === "ai" ? (
@@ -667,18 +336,18 @@ function SettingsContent() {
                 checked={settings.ai.auto_open_enabled}
                 onChange={(value) => updateAI({ auto_open_enabled: value })}
                 title="Tự động mở barie"
-                description="Kích hoạt mở cổng khi biển số khớp xe cư dân và độ tin cậy đạt ngưỡng."
+                description="Phát yêu cầu mở barie cho lượt vào đạt ngưỡng AI. Lượt ra cần khớp biển số và được xác nhận hoàn tất."
               />
 
               <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
                 <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
                   <Field
                     label={`Ngưỡng mở barie tự động: ${settings.ai.auto_open_min_confidence}%`}
-                    hint="Chỉ mở cổng khi AI đạt độ tin cậy tối thiểu này."
+                    hint="Phải lớn hơn hoặc bằng ngưỡng nhận diện tối thiểu."
                   >
                     <input
                       type="range"
-                      min={70}
+                      min={Math.max(70, settings.ai.min_confidence)}
                       max={100}
                       step={1}
                       className="w-full accent-primary"
@@ -691,7 +360,7 @@ function SettingsContent() {
                 <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
                   <Field
                     label={`Ngưỡng nhận diện tối thiểu: ${settings.ai.min_confidence}%`}
-                    hint="Biển số dưới ngưỡng này sẽ bị bỏ qua khi đối soát."
+                    hint="Lọc kết quả đọc biển số trước khi ghi lượt xe. Nhập tay cần bảo vệ xác nhận."
                   >
                     <input
                       type="range"
@@ -707,13 +376,13 @@ function SettingsContent() {
               </div>
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                <Field label="Thời gian giữ mở barie" hint="Barie tự đóng sau số giây này.">
+                <Field label="Thời gian yêu cầu mở barie" hint="Thời lượng gửi kèm thông báo. Việc đóng cổng phụ thuộc bộ điều khiển barie.">
                   <select
                     className={INPUT_CLASS}
                     value={settings.ai.barrier_open_seconds}
                     onChange={(event) => updateAI({ barrier_open_seconds: Number(event.target.value) })}
                   >
-                    {[3, 5, 10, 15, 20].map((value) => (
+                    {Array.from(new Set([3, 5, 10, 15, 20, settings.ai.barrier_open_seconds])).sort((a, b) => a - b).map((value) => (
                       <option key={value} value={value}>
                         {value} giây
                       </option>
@@ -721,21 +390,17 @@ function SettingsContent() {
                   </select>
                 </Field>
 
-                <Field label="Sai số ký tự cho phép" hint="Số ký tự được phép lệch khi đối soát biển số vào/ra.">
+                <Field label="Đối soát biển số vào/ra" hint="Camera ghép lượt theo biển số khớp chính xác. Biển đọc sai được xử lý trong hàng chờ ngoại lệ.">
                   <select
                     className={INPUT_CLASS}
-                    value={settings.ai.plate_tolerance}
-                    onChange={(event) => updateAI({ plate_tolerance: Number(event.target.value) })}
+                    value="exact"
+                    disabled
                   >
-                    {[0, 1, 2].map((value) => (
-                      <option key={value} value={value}>
-                        {value} ký tự
-                      </option>
-                    ))}
+                    <option value="exact">Khớp chính xác</option>
                   </select>
                 </Field>
 
-                <Field label="Chế độ chụp ảnh bằng chứng">
+                <Field label="Ảnh khi chụp để ghi nhận" hint="Áp dụng cho ghi nhận bằng ảnh. Camera trực tiếp lưu crop biển số và video AI theo phiên.">
                   <select
                     className={INPUT_CLASS}
                     value={settings.ai.evidence_mode}
@@ -751,71 +416,12 @@ function SettingsContent() {
               </div>
 
               <div className="rounded-xl border border-border bg-surface-muted/50 p-4 text-[11px] leading-relaxed text-content-muted">
-                <strong className="text-content-primary">Cơ chế hiện tại:</strong> khi xe vào/ra, hệ thống chụp ảnh theo chế độ đã chọn,
-                nhận diện biển số, so khớp với danh sách xe cư dân. Nếu biển số khớp và độ tin cậy ≥{" "}
-                <strong className="text-content-primary">{settings.ai.auto_open_min_confidence}%</strong> thì gửi lệnh mở barie
-                trong <strong className="text-content-primary">{settings.ai.barrier_open_seconds} giây</strong>.
+                Kết quả AI đạt <strong className="text-content-primary">{settings.ai.min_confidence}%</strong> được dùng để ghi lượt xe.
+                Yêu cầu mở barie cần đạt <strong className="text-content-primary">{settings.ai.auto_open_min_confidence}%</strong>.
+                Lượt ra từ camera vẫn chờ bảo vệ đối chiếu và xác nhận thu phí.
+                Cài đặt có hiệu lực sau khi lưu cho các lượt nhận diện tiếp theo.
+                Ngưỡng phát hiện khung biển số tại Camera trực tiếp được chỉnh riêng.
               </div>
-            </section>
-          ) : null}
-
-          {!isLoading && activeTab === "security" ? (
-            <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-
-
-              <Field
-                label="Biển số danh sách đen"
-                hint="Mỗi dòng một biển số. Hệ thống sẽ cảnh báo đỏ khi phát hiện xe này vào cổng."
-              >
-                <textarea
-                  rows={5}
-                  className={`${INPUT_CLASS} font-mono`}
-                  placeholder={"51F-999.99\n29A-123.45"}
-                  value={blacklistText}
-                  onChange={(event) => setBlacklistText(event.target.value)}
-                />
-              </Field>
-
-              <div className="flex items-center justify-between rounded-xl border border-border bg-surface-muted/60 px-4 py-3">
-                <div>
-                  <p className="text-xs font-bold text-content-primary">Số biển số trong danh sách đen</p>
-                  <p className="mt-0.5 text-[10px] text-content-muted">Tự động chuẩn hóa và loại bỏ trùng lặp khi lưu.</p>
-                </div>
-                <span className="rounded-full bg-status-error/10 px-3 py-1 font-mono text-sm font-black text-status-error">
-                  {parseBlacklist(blacklistText).length}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                <Toggle
-                  checked={settings.security.mismatch_alert}
-                  onChange={(value) => updateSecurity({ mismatch_alert: value })}
-                  title="Cảnh báo lệch biển số"
-                  description="Báo động khi biển số lúc ra khác với biển số lúc vào."
-                />
-                <Toggle
-                  checked={settings.security.vehicle_type_mismatch_alert}
-                  onChange={(value) => updateSecurity({ vehicle_type_mismatch_alert: value })}
-                  title="Cảnh báo lệch loại xe"
-                  description="Báo động khi loại phương tiện lúc vào và lúc ra không khớp."
-                />
-              </div>
-
-              <Field label="Cảnh báo xe gửi quá hạn" hint="Xe đỗ liên tục quá số ngày này sẽ được đưa vào danh sách cảnh báo.">
-                <div className="relative max-w-xs">
-                  <input
-                    type="number"
-                    min={1}
-                    max={30}
-                    className={INPUT_CLASS}
-                    value={settings.security.overstay_alert_days}
-                    onChange={(event) => updateSecurity({ overstay_alert_days: Number(event.target.value) })}
-                  />
-                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-semibold text-content-muted">
-                    ngày
-                  </span>
-                </div>
-              </Field>
             </section>
           ) : null}
 
@@ -824,7 +430,7 @@ function SettingsContent() {
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 {[
-                  { key: "sample_videos", label: "Video upload / đã xử lý", icon: HardDrive },
+                  { key: "sample_videos", label: "Video trong thư mục mẫu", icon: HardDrive },
                   { key: "captures", label: "Ảnh crop biển số", icon: Car },
                   { key: "parking_captures", label: "Ảnh bãi xe", icon: Building2 },
                 ].map((item) => {
@@ -872,10 +478,11 @@ function SettingsContent() {
               ) : null}
 
               <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <Field label="Xóa video gốc / video đã xử lý sau" hint="Áp dụng khi bấm dọn dẹp hoặc bật tự động.">
+                <Field label="Xóa video mẫu sau" hint="Áp dụng cho thư mục sample_videos. Video camera và video upload có kho lưu riêng.">
                   <div className="relative">
                     <input
                       type="number"
+                      aria-label="Thời hạn lưu video mẫu theo ngày"
                       min={1}
                       max={365}
                       className={INPUT_CLASS}
@@ -891,6 +498,7 @@ function SettingsContent() {
                   <div className="relative">
                     <input
                       type="number"
+                      aria-label="Thời hạn lưu ảnh theo ngày"
                       min={1}
                       max={3650}
                       className={INPUT_CLASS}
@@ -911,12 +519,12 @@ function SettingsContent() {
                 description="Tự động áp dụng thời hạn lưu trữ khi backend chạy tiến trình dọn dẹp định kỳ."
               />
 
-              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface-muted/40 p-4">
+              <div className="grid grid-cols-1 gap-3 rounded-xl border border-border bg-surface-muted/40 p-4 sm:grid-cols-2">
                 <button
                   type="button"
                   onClick={() => void handleCleanup()}
-                  disabled={cleanupLoading}
-                  className="flex items-center gap-2 rounded-lg bg-status-error px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                  disabled={cleanupLoading || isSaving || loadFailed}
+                  className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-status-error px-4 text-xs font-bold text-white transition-colors hover:bg-red-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-status-error focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   {cleanupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                   Dọn dẹp thủ công
@@ -925,13 +533,13 @@ function SettingsContent() {
                   type="button"
                   onClick={() => void loadStorage()}
                   disabled={storageLoading}
-                  className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3.5 py-2 text-xs font-semibold text-content-secondary transition-colors hover:text-content-primary disabled:opacity-60"
+                  className="inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-lg border border-border bg-surface px-4 text-xs font-semibold text-content-secondary transition-colors hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:opacity-60"
                 >
                   <RefreshCw className={`h-4 w-4 ${storageLoading ? "animate-spin" : ""}`} />
                   Làm mới dung lượng
                 </button>
                 {cleanupResult ? (
-                  <span className="text-[11px] font-semibold text-status-success">
+                  <span className="text-[11px] font-semibold text-status-success sm:col-span-2">
                     Đã xóa {cleanupResult.deleted_files} tệp, giải phóng {formatBytes(cleanupResult.freed_bytes)}.
                   </span>
                 ) : null}
@@ -939,126 +547,7 @@ function SettingsContent() {
             </section>
           ) : null}
 
-          {!isLoading && activeTab === "system" ? (
-            <section className="space-y-5 rounded-bento border border-border bg-surface p-5 shadow-bento">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                <Field label="Tên chung cư / Tòa nhà">
-                  <input
-                    className={INPUT_CLASS}
-                    value={settings.building.name}
-                    onChange={(event) => updateBuilding({ name: event.target.value })}
-                  />
-                </Field>
-                <Field label="Hotline bảo vệ">
-                  <input
-                    className={INPUT_CLASS}
-                    value={settings.building.hotline}
-                    onChange={(event) => updateBuilding({ hotline: event.target.value })}
-                  />
-                </Field>
-                <Field label="Tên ca trực">
-                  <input
-                    className={INPUT_CLASS}
-                    value={settings.building.shift_name}
-                    onChange={(event) => updateBuilding({ shift_name: event.target.value })}
-                  />
-                </Field>
-              </div>
-
-              <div className="rounded-xl border border-border bg-surface-muted/40 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-2">
-                    <Database className="h-4 w-4 text-primary" />
-                    <span className="text-xs font-bold text-content-primary">Trạng thái Database</span>
-                    {dbStatus ? (
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[9px] font-bold ${
-                          dbStatus.connected
-                            ? "bg-status-success/10 text-status-success"
-                            : "bg-status-error/10 text-status-error"
-                        }`}
-                      >
-                        {dbStatus.connected ? "Đã kết nối" : "Mất kết nối"}
-                      </span>
-                    ) : null}
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void loadDatabaseStatus()}
-                    disabled={dbLoading}
-                    className="flex items-center gap-1.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-[10px] font-bold text-content-secondary transition-colors hover:text-content-primary disabled:opacity-60"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${dbLoading ? "animate-spin" : ""}`} />
-                    Kiểm tra kết nối
-                  </button>
-                </div>
-
-                {dbStatus ? (
-                  <div className="mt-3 grid grid-cols-2 gap-2 md:grid-cols-4">
-                    <div className="rounded-lg border border-border bg-surface px-3 py-2">
-                      <p className="text-[9px] font-bold uppercase text-content-muted">Engine</p>
-                      <p className="mt-1 truncate font-mono text-[11px] font-bold text-content-primary">
-                        {dbStatus.engine || "Unknown"}
-                      </p>
-                    </div>
-                    <div className="rounded-lg border border-border bg-surface px-3 py-2">
-                      <p className="text-[9px] font-bold uppercase text-content-muted">Database</p>
-                      <p className="mt-1 truncate font-mono text-[11px] font-bold text-content-primary">
-                        {dbStatus.database || dbStatus.database_path || "—"}
-                      </p>
-                    </div>
-                    <div className="rounded-lg border border-border bg-surface px-3 py-2">
-                      <p className="text-[9px] font-bold uppercase text-content-muted">Bản ghi</p>
-                      <p className="mt-1 font-mono text-[11px] font-bold text-content-primary">
-                        {(dbStatus.total_records ?? 0).toLocaleString("vi-VN")}
-                      </p>
-                    </div>
-                    <div className="rounded-lg border border-border bg-surface px-3 py-2">
-                      <p className="text-[9px] font-bold uppercase text-content-muted">Độ trễ</p>
-                      <p className="mt-1 font-mono text-[11px] font-bold text-content-primary">
-                        {dbStatus.latency_ms != null ? `${dbStatus.latency_ms} ms` : "—"}
-                      </p>
-                    </div>
-                  </div>
-                ) : null}
-
-                {dbStatus?.message ? (
-                  <p className={`mt-3 text-[10px] leading-relaxed ${dbStatus.connected ? "text-content-muted" : "text-status-error"}`}>
-                    {dbStatus.message}
-                  </p>
-                ) : null}
-
-                {dbStatus?.tables ? (
-                  <div className="mt-3 flex flex-wrap gap-1.5">
-                    {Object.entries(dbStatus.tables).map(([table, count]) => (
-                      <span
-                        key={table}
-                        className="rounded-md border border-border bg-surface px-2 py-1 font-mono text-[9px] text-content-secondary"
-                      >
-                        {table}: <strong className="text-content-primary">{count}</strong>
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-border bg-surface-muted/40 p-4">
-                <button
-                  type="button"
-                  onClick={() => void handleBackup()}
-                  disabled={backupLoading}
-                  className="flex items-center gap-2 rounded-lg bg-primary px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
-                >
-                  {backupLoading ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                  Sao lưu Database (.sql)
-                </button>
-                <p className="text-[10px] leading-relaxed text-content-muted">
-                  Tải bản sao SQL từ database MySQL đang kết nối.
-                </p>
-              </div>
-            </section>
-          ) : null}
-      </div>
+      </fieldset>
     </div>
   );
 }
