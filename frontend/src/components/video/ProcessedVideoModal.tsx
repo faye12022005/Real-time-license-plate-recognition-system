@@ -141,10 +141,11 @@ export function ProcessedVideoModal({ job, onClose }: ProcessedVideoModalProps) 
             )}
             <button
               onClick={onClose}
+              aria-label="Đóng cửa sổ video"
               className="p-2 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-muted transition-colors"
               title="Đóng cửa sổ"
             >
-              <X className="w-5 h-5" />
+              <X className="w-5 h-5" aria-hidden="true" />
             </button>
           </div>
         </div>

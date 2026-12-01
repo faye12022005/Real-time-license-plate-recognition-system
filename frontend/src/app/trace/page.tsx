@@ -905,7 +905,7 @@ function TraceContent() {
                               setActiveId(record.id);
                             }
                           }}
-                          className={`group relative flex min-h-0 min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-surface text-left outline-none transition-all duration-200 ${
+                          className={`group relative flex min-h-0 min-w-0 cursor-pointer flex-col overflow-hidden rounded-xl border bg-surface text-left outline-none transition-all duration-200 focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 ${
                             isActive
                               ? "border-primary ring-2 ring-primary/20 shadow-lg shadow-primary/10 bg-primary-light/5"
                               : "border-border hover:border-slate-300 hover:shadow-md"

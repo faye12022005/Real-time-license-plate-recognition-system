@@ -565,16 +565,18 @@ export function RealtimeVideoScanner() {
               <div className="flex items-center gap-2">
                 <button
                   onClick={togglePlay}
+                  aria-label={isPlaying ? "Tạm dừng video" : "Phát video"}
                   className="p-2 rounded-lg bg-primary hover:bg-primary-hover text-white transition-all shadow-xs"
                 >
-                  {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                  {isPlaying ? <Pause className="w-4 h-4" aria-hidden="true" /> : <Play className="w-4 h-4" aria-hidden="true" />}
                 </button>
 
                 <button
                   onClick={() => setIsMuted(!isMuted)}
+                  aria-label={isMuted ? "Bật âm thanh" : "Tắt âm thanh"}
                   className="p-2 rounded-lg hover:bg-slate-200 text-content-secondary transition-colors"
                 >
-                  {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {isMuted ? <VolumeX className="w-4 h-4" aria-hidden="true" /> : <Volume2 className="w-4 h-4" aria-hidden="true" />}
                 </button>
 
                 {/* Speed Toggles */}
