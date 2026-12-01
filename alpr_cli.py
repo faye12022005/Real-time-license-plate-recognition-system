@@ -24,7 +24,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="alpr",
         description=(
             "Real-time and offline license plate recognition pipeline using the "
-            "trained vehicle, plate and character detector models."
+            "trained plate and character detector models."
         ),
     )
     parser.add_argument(
@@ -80,12 +80,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--plate-model", type=Path, default=None, help="Plate detector .pt path.")
     parser.add_argument(
-        "--vehicle-model",
-        type=Path,
-        default=None,
-        help="Vehicle detector .pt path (use 'none' to disable).",
-    )
-    parser.add_argument(
         "--char-model",
         type=Path,
         default=None,
@@ -100,12 +94,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--gpu", action="store_true", help="Enable EasyOCR GPU mode.")
     parser.add_argument("--device", default=None, help="Ultralytics device, e.g. cpu, 0.")
     parser.add_argument("--conf", type=float, default=settings.PLATE_CONFIDENCE, help="Plate confidence.")
-    parser.add_argument(
-        "--vehicle-conf",
-        type=float,
-        default=settings.VEHICLE_CONFIDENCE,
-        help="Vehicle confidence.",
-    )
     parser.add_argument(
         "--char-conf",
         type=float,
@@ -138,38 +126,25 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def resolve_model_paths(args: argparse.Namespace) -> tuple[Path, Path | None, Path]:
+def resolve_model_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     models_dir = args.models_dir or settings.MODELS_DIR
     plate_model = args.plate_model or (models_dir / "plate_detector.pt")
     char_model = args.char_model or (models_dir / "plate_char_detector.pt")
-
-    if args.vehicle_model is not None:
-        if str(args.vehicle_model).lower() == "none":
-            vehicle_model = None
-        else:
-            vehicle_model = args.vehicle_model
-    else:
-        candidate = models_dir / "vehicle_detector.pt"
-        vehicle_model = candidate if candidate.exists() else None
-
-    return plate_model, vehicle_model, char_model
+    return plate_model, char_model
 
 
 def build_pipeline(args: argparse.Namespace) -> ALPRPipeline:
-    plate_model, vehicle_model, char_model = resolve_model_paths(args)
+    plate_model, char_model = resolve_model_paths(args)
     LOGGER.info("Plate model:   %s", plate_model)
-    LOGGER.info("Vehicle model: %s", vehicle_model or "disabled")
     LOGGER.info("Char model:    %s", char_model)
     LOGGER.info("OCR mode:      %s", args.ocr)
 
     return ALPRPipeline(
         plate_model_path=plate_model,
-        vehicle_model_path=vehicle_model,
         char_model_path=char_model,
         ocr_mode=args.ocr,
         gpu=args.gpu,
         plate_confidence=args.conf,
-        vehicle_confidence=args.vehicle_conf,
         char_confidence=args.char_conf,
         imgsz=args.imgsz,
         device=args.device,
@@ -325,12 +300,11 @@ def print_summary(summaries: list[dict]) -> None:
             print("Plates: none detected")
             continue
         print(f"Plates: {len(records)}")
-        print(f"{'Plate':<16}{'Display':<16}{'Vehicle':<12}{'Conf':>7}{'Quality':>9}{'Time':>8}")
+        print(f"{'Plate':<16}{'Display':<16}{'Conf':>7}{'Quality':>9}{'Time':>8}")
         for record in records:
             print(
                 f"{record['plate_number']:<16}"
                 f"{record['plate_display']:<16}"
-                f"{record['vehicle_type']:<12}"
                 f"{record['confidence_score']:>7.3f}"
                 f"{record['quality_score']:>9.3f}"
                 f"{record['video_time_str']:>8}"

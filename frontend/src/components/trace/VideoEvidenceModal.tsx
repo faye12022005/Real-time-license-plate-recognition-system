@@ -3,7 +3,7 @@
 import React, { useRef, useEffect } from "react";
 import { PlateRecord } from "@/types";
 import { X, Film, MapPin, RotateCcw } from "lucide-react";
-import { PlateBadge, VehicleBadge } from "@/components/shared/Badge";
+import { PlateBadge } from "@/components/shared/Badge";
 import { resolveMediaUrl, seekToPlate } from "@/lib/media";
 
 interface VideoEvidenceModalProps {
@@ -60,9 +60,10 @@ export function VideoEvidenceModal({ record, onClose }: VideoEvidenceModalProps)
 
           <button
             onClick={onClose}
+            aria-label="Đóng video bằng chứng"
             className="p-1.5 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-muted transition-colors"
           >
-            <X className="w-5 h-5" />
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
@@ -129,14 +130,7 @@ export function VideoEvidenceModal({ record, onClose }: VideoEvidenceModalProps)
         </div>
 
         {/* Record Metadata Info */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3 pt-2 text-xs">
-          <div className="p-2.5 rounded-xl bg-surface-muted border border-border">
-            <span className="text-[10px] text-content-muted font-bold uppercase">Phương tiện</span>
-            <div className="mt-1">
-              <VehicleBadge type={record.vehicle_type} />
-            </div>
-          </div>
-
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-3 pt-2 text-xs">
           <div className="p-2.5 rounded-xl bg-surface-muted border border-border">
             <span className="text-[10px] text-content-muted font-bold uppercase">Địa phương</span>
             <p className="font-semibold text-content-primary mt-1 flex items-center gap-1 text-[11px]">

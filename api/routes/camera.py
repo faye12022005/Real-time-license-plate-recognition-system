@@ -28,6 +28,7 @@ from api.camera_preview import (
 from api.camera_recordings import get_camera_recording, list_camera_recordings
 from src.utils.camera_store import (
     load_saved_cameras,
+    normalize_stream_url,
     remove_camera,
     save_camera,
     test_stream_connection,
@@ -116,6 +117,35 @@ def _active_ai_camera_indices() -> set[int]:
     return indices
 
 
+def _ensure_sources_active(sources: list[str]) -> None:
+    """Reject sources that were explicitly paused in the surveillance page."""
+    configured = load_saved_cameras()
+    if not configured:
+        return
+
+    paused: dict | None = None
+    for source in sources:
+        normalized = normalize_stream_url(str(source))
+        matches = [
+            item
+            for item in configured
+            if normalize_stream_url(str(item.get("source") or item.get("rtsp_url") or ""))
+            == normalized
+        ]
+        if matches and all(int(item.get("is_active", 1) or 0) == 0 for item in matches):
+            paused = matches[0]
+            break
+
+    if paused is not None:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Camera '{paused.get('name') or paused.get('id')}' đang tạm dừng trong "
+                "Camera giám sát. Hãy bật lại camera ở trang Quản lý camera giám sát trước."
+            ),
+        )
+
+
 @router.get("/discover", summary="Quét camera cục bộ & camera đã cấu hình")
 def discover_cameras(
     max_index: int = Query(DEFAULT_SCAN_LIMIT, ge=1, le=MAX_SCAN_LIMIT),
@@ -194,6 +224,7 @@ def discover_cameras(
     conf_list = []
     for c in configured:
         c_src = str(c.get("source") or c.get("rtsp_url") or "").strip()
+        c_active = int(c.get("is_active", 1) or 0)
         conf_list.append(
             {
                 "id": c.get("id"),
@@ -203,7 +234,9 @@ def discover_cameras(
                 "location": c.get("location") or "Cổng vào",
                 "resolution": c.get("resolution") or "1920x1080",
                 "fps": float(c.get("fps_limit") or 25),
-                "available": True,
+                "available": c_active == 1,
+                "is_active": c_active,
+                "parking_enabled": int(bool(c.get("parking_enabled"))),
                 "in_use": c_src in active_sources,
                 "type": "http" if c_src.lower().startswith("http") else "rtsp",
             }
@@ -284,6 +317,8 @@ def start_camera(request: StartCameraRequest) -> dict:
     if not clean_sources:
         clean_sources = ["0"]
 
+    _ensure_sources_active(clean_sources)
+
     # Release any preview for local indices before starting AI
     for src in clean_sources:
         parsed = parse_camera_source(src)
@@ -329,6 +364,8 @@ def stop_camera(session_id: str | None = None) -> dict:
 
 @router.post("/sync", summary="Đồng bộ bật/tắt camera ngay khi tích chọn")
 def sync_cameras(request: SyncCamerasRequest) -> dict:
+    _ensure_sources_active(request.sources)
+
     # Release any preview for local indices before starting AI
     for src in request.sources:
         parsed = parse_camera_source(src)
@@ -488,6 +525,8 @@ def add_configured_camera_endpoint(payload: ConfiguredCameraCreate) -> dict:
             detail=f"Không thể kết nối tới camera: {test_res.get('message', 'Không phản hồi')}",
         )
 
+    # Store the URL that actually delivered frames (e.g. auto-added /video).
+    working_url = normalize_stream_url(str(test_res.get("normalized_url") or url))
     w = test_res.get("width", 0)
     h = test_res.get("height", 0)
     fps = test_res.get("fps", 0.0)
@@ -495,15 +534,14 @@ def add_configured_camera_endpoint(payload: ConfiguredCameraCreate) -> dict:
     saved = save_camera(
         {
             "name": payload.name.strip(),
-            "source": url,
+            "source": working_url or url,
             "camera_type": payload.camera_type,
             "location": payload.location,
             "resolution": f"{w}x{h}" if w > 0 else payload.resolution,
             "fps_limit": int(fps) if fps > 0 else payload.fps_limit,
-            "is_active": 1,
         }
     )
-    return {"ok": True, "camera": saved}
+    return {"ok": True, "camera": {**saved, "rtsp_url": saved.get("source", "")}}
 
 
 @router.delete("/configured/{camera_id}", summary="Xóa camera đã lưu")

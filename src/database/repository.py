@@ -49,10 +49,10 @@ ON DUPLICATE KEY UPDATE
 UPSERT_RECORD_SQL = """
 INSERT INTO `plate_records` (
     `id`, `job_id`, `job_filename`, `track_id`, `plate_number`,
-    `plate_display`, `province`, `plate_type`, `vehicle_type`,
+    `plate_display`, `province`, `plate_type`,
     `confidence_score`, `quality_score`, `crop_image_url`, `pts_ms`,
     `video_time_str`, `timestamp`, `speed_kmh`, `video_url`, `votes`, `source`
-) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
 ON DUPLICATE KEY UPDATE
     `job_id` = VALUES(`job_id`),
     `job_filename` = VALUES(`job_filename`),
@@ -61,7 +61,6 @@ ON DUPLICATE KEY UPDATE
     `plate_display` = VALUES(`plate_display`),
     `province` = VALUES(`province`),
     `plate_type` = VALUES(`plate_type`),
-    `vehicle_type` = VALUES(`vehicle_type`),
     `confidence_score` = VALUES(`confidence_score`),
     `quality_score` = VALUES(`quality_score`),
     `crop_image_url` = VALUES(`crop_image_url`),
@@ -113,7 +112,6 @@ def _record_params(record: PlateRecord) -> tuple:
         record.plate_display,
         record.province,
         record.plate_type,
-        record.vehicle_type,
         record.confidence_score,
         record.quality_score,
         record.crop_image_url,
@@ -205,7 +203,6 @@ class PlateRepository:
     def list_records(
         self,
         query: Optional[str] = None,
-        vehicle_type: Optional[str] = None,
         job_id: Optional[str] = None,
         limit: int = 500,
     ) -> list[dict[str, Any]]:
@@ -215,9 +212,6 @@ class PlateRepository:
             normalized = canonicalize_plate(query)
             clauses.append("(`plate_number` LIKE %s OR `plate_display` LIKE %s)")
             parameters.extend([f"%{normalized}%", f"%{query.upper()}%"])
-        if vehicle_type and vehicle_type != "all":
-            clauses.append("`vehicle_type` = %s")
-            parameters.append(vehicle_type)
         if job_id:
             clauses.append("`job_id` = %s")
             parameters.append(job_id)
@@ -271,7 +265,6 @@ class PlateRepository:
                     "plate_display": first.get("plate_display")
                     or format_plate(plate_number),
                     "province": first.get("province") or province_name(plate_number),
-                    "vehicle_type": first["vehicle_type"],
                     "plate_type": first["plate_type"],
                     "total_detections": len(records),
                     "distinct_videos": len({item["job_id"] for item in records}),
@@ -387,12 +380,12 @@ def get_kpis() -> dict[str, Any]:
     return default_repo.kpis()
 
 
-def list_records(query: Optional[str] = None, vehicle_type: Optional[str] = None, job_id: Optional[str] = None, limit: int = 500) -> list[dict[str, Any]]:
-    return default_repo.list_records(query=query, vehicle_type=vehicle_type, job_id=job_id, limit=limit)
+def list_records(query: Optional[str] = None, job_id: Optional[str] = None, limit: int = 500) -> list[dict[str, Any]]:
+    return default_repo.list_records(query=query, job_id=job_id, limit=limit)
 
 
-def list_plates(q: Optional[str] = None, vehicle_type: Optional[str] = None, job_id: Optional[str] = None, limit: int = 500) -> list[dict[str, Any]]:
-    return default_repo.list_records(query=q, vehicle_type=vehicle_type, job_id=job_id, limit=limit)
+def list_plates(q: Optional[str] = None, job_id: Optional[str] = None, limit: int = 500) -> list[dict[str, Any]]:
+    return default_repo.list_records(query=q, job_id=job_id, limit=limit)
 
 
 def get_plate(plate_id: str) -> Optional[dict[str, Any]]:
@@ -445,7 +438,6 @@ def insert_plate(data: dict[str, Any]) -> dict[str, Any]:
         plate_display=display,
         province=data.get("province") or province_name(norm),
         plate_type=data.get("plate_type", "white"),
-        vehicle_type=data.get("vehicle_type", "car"),
         confidence_score=float(data.get("confidence_score") or 0.95),
         quality_score=float(data.get("quality_score") or 0.9),
         crop_image_url=data.get("crop_image_url", ""),
@@ -1036,8 +1028,9 @@ def record_camera_parking_event(
             return
         open_sessions = _open_parking_sessions(cursor, plate)
         if direction == "ENTRY" and not open_sessions:
+            # AI không phân loại xe nữa; khách vãng lai mặc định ô tô, cư dân lấy theo hồ sơ.
             session = _create_parking_session(
-                cursor, plate, "", crop_url, camera["id"], gate_name, record.vehicle_type,
+                cursor, plate, "", crop_url, camera["id"], gate_name, "car",
                 record.confidence_score, observed_at=detected_at,
             )
         elif direction == "EXIT":

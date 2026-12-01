@@ -104,7 +104,6 @@ class PlateRecord:
     plate_display: str
     province: str
     plate_type: str
-    vehicle_type: str
     confidence_score: float
     quality_score: float
     crop_image_url: str
@@ -130,7 +129,6 @@ class PlateRecord:
             "plate_display": self.plate_display,
             "province": self.province,
             "plate_type": self.plate_type,
-            "vehicle_type": self.vehicle_type,
             "confidence_score": round(float(self.confidence_score), 5),
             "quality_score": round(float(self.quality_score), 5),
             "crop_image_url": self.crop_image_url,

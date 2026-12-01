@@ -152,15 +152,21 @@ class CameraSession:
                     known.add(record.id)
             self._condition.notify_all()
 
-        if not new_records or not self._parking_lane or self._stop_event.is_set():
+        if not new_records or self._stop_event.is_set():
             return
         try:
             lane = find_parking_lane(self.source)
-            # Require a restart before applying a change of direction to a recording.
-            if lane and (lane["id"], lane["camera_type"]) == (
-                self._parking_lane["id"], self._parking_lane["camera_type"],
+            if lane is None:
+                return
+            previous = self._parking_lane
+            # Require a restart before applying a change of direction to a recording,
+            # but pick up parking that was enabled after the camera started.
+            if previous is not None and (lane["id"], lane["camera_type"]) != (
+                previous["id"], previous["camera_type"],
             ):
-                register_lane_observations(lane, self.output_dir.name, new_records)
+                return
+            self._parking_lane = lane
+            register_lane_observations(lane, self.output_dir.name, new_records)
         except Exception as exc:
             LOGGER.warning("Could not save parking observations for %s: %s", self.id, exc)
             realtime_manager.broadcast_sync("security_alert", {

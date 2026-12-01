@@ -42,7 +42,6 @@ def test_init_db_creates_schema_and_repository_persists_records(mysql_database):
             plate_display="30A-123.45",
             province="Ha Noi",
             plate_type="civilian",
-            vehicle_type="car",
             confidence_score=0.95,
             quality_score=0.90,
             crop_image_url="captures/plate.jpg",

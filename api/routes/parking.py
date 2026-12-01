@@ -25,7 +25,6 @@ from src.database.repository import (
     confirm_camera_exit,
     create_parking_exception_wrapper,
     create_shift_handover,
-    delete_camera,
     delete_parking_exception_wrapper,
     delete_resident_vehicle,
     dismiss_camera_exit,
@@ -35,7 +34,6 @@ from src.database.repository import (
     get_parking_session,
     get_parking_exception_wrapper,
     get_shift_handover,
-    list_cameras,
     list_parking_exceptions_wrapper,
     list_parking_sessions,
     list_residents,
@@ -47,6 +45,13 @@ from src.database.repository import (
     upsert_resident_vehicle,
 )
 from src.pipeline.camera_connector import CameraConnector
+from src.utils.camera_store import (
+    load_saved_cameras,
+    normalize_stream_url,
+    remove_camera as remove_saved_camera,
+    sync_camera_snapshot,
+    test_stream_connection,
+)
 from src.utils.plate_validator import format_vietnamese_plate, normalize_plate
 from src.utils.source import is_camera_source
 
@@ -117,14 +122,62 @@ class ConfirmCameraExitPayload(BaseModel):
 # 1. CAMERAS MANAGEMENT ENDPOINTS
 # ==============================================================================
 
+def _camera_source(record: Optional[dict]) -> str:
+    return str((record or {}).get("rtsp_url") or (record or {}).get("source") or "").strip()
+
+
+def _runtime_camera_status() -> dict[str, str]:
+    """Map normalized camera source to its current live-AI session status."""
+    try:
+        # Imported lazily to avoid a module-level route circular import.
+        from api.routes.camera import manager
+    except Exception:
+        return {}
+
+    statuses: dict[str, str] = {}
+    try:
+        for session in manager.list_sessions():
+            status = str(getattr(session, "status", "") or "")
+            if status in {"stopped", "completed", "failed"}:
+                continue
+            for key in (getattr(session, "source", None), getattr(session, "source_str", None)):
+                if key is None:
+                    continue
+                source = normalize_stream_url(str(key))
+                if source:
+                    statuses[source] = status
+    except Exception:
+        pass
+    return statuses
+
+
 @router.get("/cameras")
 def get_all_cameras(
     camera_type: Optional[str] = Query(None, description="Lọc theo loại: ENTRY | EXIT"),
     is_active: Optional[int] = Query(None, description="Lọc theo trạng thái kích hoạt"),
     current_user=Depends(get_current_user),
 ):
-    """Lấy danh sách tất cả camera làn xe trong chung cư."""
-    return list_cameras(camera_type=camera_type, is_active=is_active)
+    """Lấy danh sách camera đã cấu hình, dùng chung nguồn với trang Camera trực tiếp."""
+    runtime = _runtime_camera_status()
+    cameras = []
+    for camera in load_saved_cameras():
+        source = _camera_source(camera)
+        runtime_status = runtime.get(normalize_stream_url(source))
+        cameras.append(
+            {
+                **camera,
+                "rtsp_url": source,
+                "parking_enabled": int(bool(camera.get("parking_enabled"))),
+                "in_use": runtime_status is not None,
+                "runtime_status": runtime_status,
+            }
+        )
+
+    if camera_type and camera_type != "ALL":
+        cameras = [item for item in cameras if item.get("camera_type") == camera_type]
+    if is_active is not None:
+        cameras = [item for item in cameras if int(item.get("is_active") or 0) == int(is_active)]
+    return cameras
 
 
 @router.post("/cameras")
@@ -132,23 +185,111 @@ def create_or_update_camera(
     payload: CameraCreateUpdate,
     current_user=Depends(require_guard_or_admin),
 ):
-    """Thêm mới hoặc cập nhật thông tin Camera / Luồng RTSP."""
+    """Thêm mới hoặc cập nhật camera và đồng bộ ngay sang trang Camera trực tiếp.
+
+    Khi bật camera, backend xác minh luồng thật trước khi lưu (trừ trường hợp
+    camera đang bật và URL không đổi). Nhờ vậy giao diện không còn báo
+    "hoạt động" cho một URL chưa từng kết nối được.
+    """
     camera = payload.model_dump()
-    if camera["parking_enabled"] is None and payload.id:
-        camera["parking_enabled"] = bool((get_camera(payload.id) or {}).get("parking_enabled"))
+    is_active_explicit = "is_active" in payload.model_fields_set
+    requested_source = str(payload.rtsp_url or "").strip()
+    normalized_source = normalize_stream_url(requested_source)
+    if not requested_source:
+        raise HTTPException(status_code=422, detail="Vui lòng nhập luồng camera.")
+    if not is_camera_source(normalized_source):
+        raise HTTPException(
+            status_code=422,
+            detail="Nguồn camera phải là webcam số hoặc URL HTTP/RTSP hợp lệ.",
+        )
+
+    camera_id = str(payload.id or "").strip()
+    saved_cameras = load_saved_cameras()
+    previous = None
+    if camera_id:
+        previous = get_camera(camera_id) or next(
+            (item for item in saved_cameras if str(item.get("id")) == camera_id),
+            None,
+        )
+
+    source_key = parking_source_key(normalized_source)
+    duplicate = next(
+        (
+            item
+            for item in saved_cameras
+            if parking_source_key(_camera_source(item)) == source_key
+            and (not camera_id or str(item.get("id")) != camera_id)
+        ),
+        None,
+    )
+    if duplicate:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"Nguồn camera đã được gán cho '{duplicate.get('name')}' "
+                f"({duplicate.get('id')}). Hãy sửa camera đó thay vì thêm trùng."
+            ),
+        )
+
+    if camera.get("parking_enabled") is None and previous is not None:
+        camera["parking_enabled"] = bool(previous.get("parking_enabled"))
+
     if camera["parking_enabled"]:
-        source = parking_source_key(payload.rtsp_url)
-        if payload.camera_type not in {"ENTRY", "EXIT", "TWO_WAY"} or not is_camera_source(source):
-            raise HTTPException(status_code=422, detail="Chọn làn vào, làn ra hoặc camera hai chiều và cung cấp luồng camera hợp lệ.")
+        if payload.camera_type not in {"ENTRY", "EXIT", "TWO_WAY"} or not is_camera_source(source_key):
+            raise HTTPException(
+                status_code=422,
+                detail="Chọn làn vào, làn ra hoặc camera hai chiều và cung cấp luồng camera hợp lệ.",
+            )
         if payload.two_way_entry_sign not in {"up", "down", "left", "right"}:
             raise HTTPException(status_code=422, detail="Hướng xe vào phải là up, down, left hoặc right.")
-        if any(
-            existing["id"] != payload.id and parking_source_key(existing["rtsp_url"]) == source
-            for existing in list_cameras(parking_enabled=True)
-        ):
-            raise HTTPException(status_code=409, detail="Nguồn này đã được gán để ghi nhận phiên tại một làn khác.")
-        camera["rtsp_url"] = source
-    return upsert_camera(camera)
+        camera["rtsp_url"] = source_key
+    else:
+        camera["rtsp_url"] = normalized_source
+
+    if camera_id:
+        camera["id"] = camera_id
+
+    # An edit that omits is_active must not silently re-activate a paused camera.
+    if previous is not None and not is_active_explicit:
+        camera["is_active"] = int(previous.get("is_active") or 0)
+
+    test_result = None
+    if int(camera.get("is_active") or 0) == 1:
+        target_source = normalize_stream_url(str(camera["rtsp_url"]))
+        previous_source = normalize_stream_url(_camera_source(previous))
+        previous_active = int((previous or {}).get("is_active") or 0)
+        needs_test = previous is None or previous_source != target_source or previous_active == 0
+        # Legacy/API callers omit is_active and rely on the default; the UI always
+        # sends it. Verify only an explicit activation or an already-active camera
+        # so automated setup can still persist a profile without a live stream.
+        should_verify = is_active_explicit or previous_active == 1
+        if needs_test and should_verify:
+            test_result = test_stream_connection(target_source, timeout=8.0)
+            if not test_result.get("connected"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(
+                        "Không thể bật camera vì chưa kiểm tra được tín hiệu: "
+                        f"{test_result.get('message', 'không phản hồi')}. "
+                        "Hãy kiểm tra nguồn/URL hoặc tắt 'Kích hoạt camera' để lưu cấu hình."
+                    ),
+                )
+            working_source = normalize_stream_url(
+                str(test_result.get("normalized_url") or target_source)
+            )
+            if working_source:
+                camera["rtsp_url"] = working_source
+
+    saved = upsert_camera(camera)
+    record = sync_camera_snapshot(saved, persist_db=False)
+    saved["source"] = record["source"]
+    saved["rtsp_url"] = record["source"] or saved.get("rtsp_url")
+    saved["parking_enabled"] = record["parking_enabled"]
+    saved["two_way_entry_sign"] = record["two_way_entry_sign"]
+    saved["created_at"] = record.get("created_at") or saved.get("created_at")
+    saved["updated_at"] = record.get("updated_at") or saved.get("updated_at")
+    saved["connection"] = test_result
+    return saved
 
 
 @router.delete("/cameras/{camera_id}")
@@ -156,8 +297,8 @@ def remove_camera(
     camera_id: str,
     current_user=Depends(require_guard_or_admin),
 ):
-    """Xóa cấu hình camera."""
-    success = delete_camera(camera_id)
+    """Xóa camera khỏi cả MySQL và bản mirror JSON dùng cho Camera trực tiếp."""
+    success = remove_saved_camera(camera_id)
     if not success:
         raise HTTPException(status_code=404, detail="Không tìm thấy camera để xóa")
     return {"status": "success", "message": f"Đã xóa camera {camera_id}"}
@@ -169,17 +310,25 @@ def test_camera(
     current_user=Depends(require_guard_or_admin),
 ):
     """Kiểm tra tín hiệu kết nối thực tế tới Camera IP / RTSP / Webcam."""
-    camera = get_camera(camera_id)
+    camera = get_camera(camera_id) or next(
+        (item for item in load_saved_cameras() if str(item.get("id")) == camera_id),
+        None,
+    )
     if not camera:
         raise HTTPException(status_code=404, detail="Camera không tồn tại")
 
-    success, msg = CameraConnector.test_connection(camera["rtsp_url"])
+    source = _camera_source(camera)
+    result = test_stream_connection(source, timeout=10.0)
     return {
         "camera_id": camera_id,
-        "name": camera["name"],
-        "rtsp_url": camera["rtsp_url"],
-        "connected": success,
-        "message": msg,
+        "name": camera.get("name") or "Camera",
+        "rtsp_url": source,
+        "connected": bool(result.get("connected")),
+        "message": result.get("message") or "",
+        "width": result.get("width", 0),
+        "height": result.get("height", 0),
+        "fps": result.get("fps", 0),
+        "normalized_url": result.get("normalized_url") or source,
     }
 
 

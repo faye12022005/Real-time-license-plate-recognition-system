@@ -14,7 +14,6 @@ export interface CameraPlateRecord {
   plate_display: string;
   province: string;
   plate_type: string;
-  vehicle_type: string;
   confidence_score: number;
   quality_score: number;
   crop_image_url: string;
@@ -79,6 +78,9 @@ export interface CameraDevice {
   previewing: boolean;
   in_use: boolean;
   is_configured?: boolean;
+  /** 1 = đang bật trong Camera giám sát, 0 = tạm dừng. */
+  is_active?: number;
+  parking_enabled?: number;
 }
 
 export interface CameraDiscoveryResponse {

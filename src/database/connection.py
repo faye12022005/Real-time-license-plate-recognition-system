@@ -57,7 +57,6 @@ SCHEMA = (
         `plate_display` VARCHAR(32) NOT NULL,
         `province` VARCHAR(128) NOT NULL,
         `plate_type` VARCHAR(32) NOT NULL,
-        `vehicle_type` VARCHAR(32) NOT NULL,
         `confidence_score` DOUBLE NOT NULL,
         `quality_score` DOUBLE NOT NULL,
         `crop_image_url` VARCHAR(1024) NOT NULL,
@@ -511,6 +510,10 @@ def init_db(database: Optional[str] = None) -> None:
                 except _import_pymysql().err.OperationalError as exc:
                     if exc.args[0] != 1060:
                         raise
+            # Vehicle-type classification was removed from the plate flow.
+            cursor.execute("SHOW COLUMNS FROM `plate_records` LIKE 'vehicle_type'")
+            if cursor.fetchone() is not None:
+                cursor.execute("ALTER TABLE `plate_records` DROP COLUMN `vehicle_type`")
             cursor.execute(
                 """
                 SELECT 1

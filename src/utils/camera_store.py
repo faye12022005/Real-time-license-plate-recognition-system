@@ -1,4 +1,13 @@
-"""Storage and verification helper for configured/saved cameras (HTTP, RTSP, Webcams)."""
+"""Storage and verification helper for configured/saved cameras (HTTP, RTSP, Webcams).
+
+This module is the single shared camera store used by both:
+- ``/api/parking/cameras`` (surveillance camera configuration)
+- ``/api/cameras/*`` (live AI camera page)
+
+MySQL is the canonical source once a camera has been written there. The JSON file
+stays as a local mirror/fallback so the live page still works if the database is
+temporarily unavailable.
+"""
 
 from __future__ import annotations
 
@@ -13,6 +22,9 @@ import cv2  # type: ignore
 
 CONFIG_FILE = Path("config/camera_config.json")
 _store_lock = threading.Lock()
+
+_VALID_CAMERA_TYPES = {"ENTRY", "EXIT", "TWO_WAY"}
+_VALID_ENTRY_SIGNS = {"up", "down", "left", "right"}
 
 
 def normalize_stream_url(url: str) -> str:
@@ -167,6 +179,40 @@ def test_stream_connection(url: str, timeout: float = 6.0) -> Dict[str, Any]:
     return result
 
 
+def _to_int(value: Any, default: int = 0) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def _normalize_record(raw: Dict[str, Any], *, default_id: str = "") -> Dict[str, Any]:
+    """Return a camera record with a stable shape shared by JSON and MySQL."""
+    cam_id = str(raw.get("id") or default_id or "").strip()
+    source = normalize_stream_url(str(raw.get("source") or raw.get("rtsp_url") or "").strip())
+    camera_type = str(raw.get("camera_type") or "ENTRY").upper()
+    if camera_type not in _VALID_CAMERA_TYPES:
+        camera_type = "ENTRY"
+    entry_sign = str(raw.get("two_way_entry_sign") or "down").lower()
+    if entry_sign not in _VALID_ENTRY_SIGNS:
+        entry_sign = "down"
+    return {
+        "id": cam_id,
+        "name": str(raw.get("name") or "Camera").strip() or "Camera",
+        "source": source,
+        "camera_type": camera_type,
+        "location": str(raw.get("location") or "Cổng vào"),
+        "resolution": str(raw.get("resolution") or "1920x1080"),
+        "fps_limit": _to_int(raw.get("fps_limit"), 25) or 25,
+        "is_active": 1 if _to_int(raw.get("is_active"), 1) else 0,
+        "parking_enabled": 1 if _to_int(raw.get("parking_enabled"), 0) else 0,
+        "two_way_entry_sign": entry_sign,
+        "last_heartbeat": raw.get("last_heartbeat"),
+        "created_at": str(raw.get("created_at") or ""),
+        "updated_at": str(raw.get("updated_at") or ""),
+    }
+
+
 def _read_config_json() -> List[Dict[str, Any]]:
     if not CONFIG_FILE.exists():
         return []
@@ -190,7 +236,12 @@ def _write_config_json(cameras: List[Dict[str, Any]]) -> None:
 
 
 def load_saved_cameras() -> List[Dict[str, Any]]:
-    """Return all configured cameras, merging local JSON and MySQL database if available."""
+    """Return all configured cameras, merging MySQL and the local JSON mirror.
+
+    MySQL wins for cameras present in both stores so an edit made on the
+    surveillance page immediately reaches the live camera page. JSON-only
+    entries are still returned for legacy/local cameras.
+    """
     with _store_lock:
         local_cams = _read_config_json()
 
@@ -202,99 +253,179 @@ def load_saved_cameras() -> List[Dict[str, Any]]:
     except Exception:
         pass
 
-    # Merge by id / source, preferring local metadata
-    merged_map: Dict[str, Dict[str, Any]] = {}
+    merged: Dict[str, Dict[str, Any]] = {}
+    db_sources: set[str] = set()
+
     for cam in db_cams:
-        cam_id = str(cam.get("id") or "")
-        merged_map[cam_id] = {
-            "id": cam_id,
-            "name": cam.get("name") or "Camera",
-            "source": cam.get("rtsp_url") or "",
-            "camera_type": cam.get("camera_type") or "ENTRY",
-            "location": cam.get("location") or "Cổng vào",
-            "resolution": cam.get("resolution") or "1920x1080",
-            "fps_limit": cam.get("fps_limit") or 25,
-            "is_active": cam.get("is_active", 1),
-        }
+        record = _normalize_record(cam)
+        if not record["id"]:
+            continue
+        merged[record["id"]] = record
+        if record["source"]:
+            db_sources.add(record["source"])
 
     for cam in local_cams:
-        cam_id = str(cam.get("id") or "")
-        merged_map[cam_id] = {
-            "id": cam_id,
-            "name": cam.get("name") or "Camera",
-            "source": cam.get("source") or cam.get("rtsp_url") or "",
-            "camera_type": cam.get("camera_type") or "ENTRY",
-            "location": cam.get("location") or "Cổng vào",
-            "resolution": cam.get("resolution") or "1920x1080",
-            "fps_limit": cam.get("fps_limit") or 25,
-            "is_active": cam.get("is_active", 1),
-        }
+        record = _normalize_record(cam)
+        if not record["id"]:
+            continue
 
-    return list(merged_map.values())
+        existing = merged.get(record["id"])
+        if existing is not None:
+            # Database is authoritative; only fill metadata the DB does not have.
+            for key in ("name", "source", "location", "resolution", "created_at", "updated_at"):
+                if not existing.get(key) and record.get(key):
+                    existing[key] = record[key]
+            continue
+
+        # Same physical stream already stored in MySQL under another id.
+        if record["source"] and record["source"] in db_sources:
+            continue
+
+        merged[record["id"]] = record
+
+    return list(merged.values())
+
+
+def sync_camera_snapshot(
+    camera_data: Dict[str, Any],
+    *,
+    persist_db: bool = False,
+) -> Dict[str, Any]:
+    """Write one camera to the JSON mirror (and optionally MySQL) and return it.
+
+    The same id is reused when the source already exists, which prevents the two
+    pages from creating duplicate records for one physical camera.
+    """
+    clean = dict(camera_data)
+    source = normalize_stream_url(str(clean.get("source") or clean.get("rtsp_url") or "").strip())
+    cam_id = str(clean.get("id") or "").strip()
+
+    if not cam_id and source:
+        for existing in load_saved_cameras():
+            if normalize_stream_url(str(existing.get("source") or "")) == source:
+                cam_id = str(existing.get("id") or "")
+                break
+
+    if not cam_id:
+        cam_id = f"CAM-HTTP-{uuid.uuid4().hex[:8]}"
+
+    with _store_lock:
+        cams = _read_config_json()
+        current = next(
+            (c for c in cams if str(c.get("id") or "") == cam_id),
+            None,
+        )
+        if current is None and source:
+            current = next(
+                (
+                    c
+                    for c in cams
+                    if normalize_stream_url(str(c.get("source") or c.get("rtsp_url") or ""))
+                    == source
+                ),
+                None,
+            )
+
+        merged_raw = {**(current or {}), **clean}
+        merged_raw["id"] = cam_id
+        merged_raw["source"] = source or str((current or {}).get("source") or "")
+        record = _normalize_record(merged_raw)
+
+        replaced = False
+        for index, item in enumerate(cams):
+            item_id = str(item.get("id") or "")
+            item_source = normalize_stream_url(str(item.get("source") or item.get("rtsp_url") or ""))
+            if item_id == cam_id or (record["source"] and item_source == record["source"]):
+                cams[index] = record
+                replaced = True
+                break
+        if not replaced:
+            cams.append(record)
+        _write_config_json(cams)
+
+    if persist_db:
+        try:
+            from src.database.repository import upsert_camera
+
+            upsert_camera(
+                {
+                    "id": record["id"],
+                    "name": record["name"],
+                    "camera_type": record["camera_type"],
+                    "rtsp_url": record["source"],
+                    "location": record["location"],
+                    "resolution": record["resolution"],
+                    "fps_limit": record["fps_limit"],
+                    "is_active": record["is_active"],
+                    "parking_enabled": record["parking_enabled"],
+                    "two_way_entry_sign": record["two_way_entry_sign"],
+                }
+            )
+        except Exception:
+            pass
+
+    return record
 
 
 def save_camera(camera_data: Dict[str, Any]) -> Dict[str, Any]:
-    """Persist a new or updated camera to config JSON and MySQL."""
-    clean_data = dict(camera_data)
-    cam_id = clean_data.get("id") or f"CAM-HTTP-{uuid.uuid4().hex[:8]}"
-    clean_data["id"] = cam_id
-    clean_data["source"] = str(clean_data.get("source") or clean_data.get("rtsp_url") or "").strip()
-    clean_data.setdefault("name", "Camera HTTP")
-    clean_data.setdefault("camera_type", "ENTRY")
-    clean_data.setdefault("location", "Cổng chính")
-    clean_data.setdefault("resolution", "1920x1080")
-    clean_data.setdefault("fps_limit", 25)
-    clean_data.setdefault("is_active", 1)
-
-    # 1. Save to JSON file
-    with _store_lock:
-        cams = _read_config_json()
-        updated = False
-        for i, item in enumerate(cams):
-            if item.get("id") == cam_id or item.get("source") == clean_data["source"]:
-                cams[i] = clean_data
-                updated = True
-                break
-        if not updated:
-            cams.append(clean_data)
-        _write_config_json(cams)
-
-    # 2. Sync to MySQL if available
-    try:
-        from src.database.repository import upsert_camera
-
-        upsert_camera(
-            {
-                "id": cam_id,
-                "name": clean_data["name"],
-                "camera_type": clean_data["camera_type"],
-                "rtsp_url": clean_data["source"],
-                "location": clean_data["location"],
-                "resolution": clean_data["resolution"],
-                "fps_limit": clean_data["fps_limit"],
-                "is_active": clean_data["is_active"],
-            }
-        )
-    except Exception:
-        pass
-
-    return clean_data
+    """Persist a new or updated camera to the JSON mirror and MySQL."""
+    clean = dict(camera_data)
+    clean.setdefault("name", "Camera HTTP")
+    clean.setdefault("camera_type", "ENTRY")
+    clean.setdefault("location", "Cổng chính")
+    clean.setdefault("resolution", "1920x1080")
+    clean.setdefault("fps_limit", 25)
+    return sync_camera_snapshot(clean, persist_db=True)
 
 
 def remove_camera(camera_id: str) -> bool:
-    """Delete camera by id from config JSON and MySQL."""
-    with _store_lock:
-        cams = _read_config_json()
-        new_cams = [c for c in cams if c.get("id") != camera_id]
-        changed = len(new_cams) != len(cams)
-        if changed:
-            _write_config_json(new_cams)
+    """Delete camera by id from MySQL and the JSON mirror.
 
+    Returns True when the camera existed in either store. JSON entries sharing
+    the deleted camera's stream are removed too, so legacy duplicates cannot
+    bring a deleted camera back on the next page load.
+    """
+    target_id = str(camera_id).strip()
+    if not target_id:
+        return False
+
+    db_found = False
+    db_source = ""
     try:
-        from src.database.repository import delete_camera
+        from src.database.repository import delete_camera, get_camera
 
-        delete_camera(camera_id)
+        db_camera = get_camera(target_id)
+        if db_camera:
+            db_found = True
+            db_source = normalize_stream_url(
+                str(db_camera.get("rtsp_url") or db_camera.get("source") or "")
+            )
+        delete_camera(target_id)
     except Exception:
         pass
 
-    return True
+    removed_json = False
+    with _store_lock:
+        cams = _read_config_json()
+        target_source = db_source
+        if not target_source:
+            for item in cams:
+                if str(item.get("id") or "") == target_id:
+                    target_source = normalize_stream_url(
+                        str(item.get("source") or item.get("rtsp_url") or "")
+                    )
+                    break
+
+        new_cams = []
+        for item in cams:
+            item_id = str(item.get("id") or "")
+            item_source = normalize_stream_url(str(item.get("source") or item.get("rtsp_url") or ""))
+            if item_id == target_id or (target_source and item_source == target_source):
+                removed_json = True
+                continue
+            new_cams.append(item)
+
+        if removed_json:
+            _write_config_json(new_cams)
+
+    return db_found or removed_json

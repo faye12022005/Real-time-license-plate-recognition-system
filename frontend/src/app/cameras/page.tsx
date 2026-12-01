@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { API_BASE_URL, alprApi } from "@/lib/api";
+import type { TestStreamResult } from "@/lib/cameraApi";
 import { CameraInput, CameraType, ParkingCamera } from "@/types";
 import { CameraCard, CameraTestState } from "@/components/cameras/CameraCard";
 import { CameraFormModal } from "@/components/cameras/CameraFormModal";
@@ -70,22 +71,32 @@ export default function CamerasPage() {
   const [tests, setTests] = useState<Record<string, CameraTestState>>({});
   const [notice, setNotice] = useState<Notice | null>(null);
 
-  const loadCameras = useCallback(async () => {
-    setLoading(true);
+  const loadCameras = useCallback(async (options?: { silent?: boolean }) => {
+    const silent = Boolean(options?.silent);
+    if (!silent) setLoading(true);
     try {
       setCameras(await alprApi.getParkingCameras());
     } catch (error) {
-      setNotice({
-        type: "error",
-        message: getErrorMessage(error, "Không thể tải danh sách camera từ Backend."),
-      });
+      if (!silent) {
+        setNotice({
+          type: "error",
+          message: getErrorMessage(error, "Không thể tải danh sách camera từ Backend."),
+        });
+      }
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    loadCameras();
+    void loadCameras();
+    // Giữ trạng thái "Đang chạy AI" đồng bộ với trang Camera trực tiếp.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void loadCameras({ silent: true });
+      }
+    }, 5000);
+    return () => window.clearInterval(timer);
   }, [loadCameras]);
 
   useEffect(() => {
@@ -96,10 +107,11 @@ export default function CamerasPage() {
 
   const stats = useMemo(() => {
     const active = cameras.filter((camera) => camera.is_active === 1).length;
+    const running = cameras.filter((camera) => Boolean(camera.in_use)).length;
     const entry = cameras.filter((camera) => camera.camera_type === "ENTRY").length;
     const exit = cameras.filter((camera) => camera.camera_type === "EXIT").length;
     const twoWay = cameras.filter((camera) => camera.camera_type === "TWO_WAY").length;
-    return { total: cameras.length, active, entry, exit, twoWay };
+    return { total: cameras.length, active, running, entry, exit, twoWay };
   }, [cameras]);
 
   const filteredCameras = useMemo(() => {
@@ -114,6 +126,19 @@ export default function CamerasPage() {
         .includes(query);
     });
   }, [cameras, filter, search]);
+
+  const editingTest = useMemo<CameraTestState | undefined>(() => {
+    if (!editingCamera) return undefined;
+    const tested = tests[editingCamera.id];
+    if (tested) return tested;
+    if (editingCamera.in_use) {
+      return {
+        status: "success",
+        message: "Camera đang chạy AI nên luồng đang hoạt động.",
+      };
+    }
+    return undefined;
+  }, [editingCamera, tests]);
 
   const openCreateForm = () => {
     setEditingCamera(null);
@@ -131,29 +156,60 @@ export default function CamerasPage() {
     setEditingCamera(null);
   };
 
-  const handleSave = async (payload: CameraInput) => {
+  const handleSave = async (
+    payload: CameraInput,
+    verification?: TestStreamResult
+  ) => {
     const isEditing = Boolean(editingCamera);
     const saved = await alprApi.createOrUpdateCamera(payload);
     setFormOpen(false);
     setEditingCamera(null);
+
+    if (saved.connection) {
+      setTests((prev) => ({
+        ...prev,
+        [saved.id]: {
+          status: saved.connection?.connected ? "success" : "error",
+          message: saved.connection?.message,
+        },
+      }));
+    } else if (verification) {
+      setTests((prev) => ({
+        ...prev,
+        [saved.id]: {
+          status: verification.connected ? "success" : "error",
+          message: verification.message,
+        },
+      }));
+    }
+
     setNotice({
       type: "success",
       message: `${isEditing ? "Đã cập nhật" : "Đã thêm"} camera "${saved?.name || payload.name}".`,
     });
-    await loadCameras();
+    await loadCameras({ silent: true });
   };
 
   const handleToggleActive = async (camera: ParkingCamera) => {
     setBusyId(camera.id);
     try {
-      await alprApi.createOrUpdateCamera(
+      const saved = await alprApi.createOrUpdateCamera(
         toPayload(camera, { is_active: camera.is_active === 1 ? 0 : 1 })
       );
+      if (saved.connection) {
+        setTests((prev) => ({
+          ...prev,
+          [saved.id]: {
+            status: saved.connection?.connected ? "success" : "error",
+            message: saved.connection?.message,
+          },
+        }));
+      }
       setNotice({
         type: "success",
-        message: `${camera.is_active === 1 ? "Đã tạm dừng" : "Đã kích hoạt"} camera "${camera.name}".`,
+        message: `${camera.is_active === 1 ? "Đã tạm dừng" : "Đã bật và xác minh kết nối"} camera "${camera.name}".`,
       });
-      await loadCameras();
+      await loadCameras({ silent: true });
     } catch (error) {
       setNotice({
         type: "error",
@@ -260,6 +316,8 @@ export default function CamerasPage() {
       {/* Notice */}
       {notice && (
         <div
+          role={notice.type === "error" ? "alert" : "status"}
+          aria-live="polite"
           className={`flex items-start gap-2.5 p-3.5 rounded-bento border text-xs shadow-xs animate-in fade-in slide-in-from-top-2 duration-150 ${
             notice.type === "success"
               ? "bg-emerald-50 border-emerald-200 text-emerald-700"
@@ -276,6 +334,7 @@ export default function CamerasPage() {
             type="button"
             onClick={() => setNotice(null)}
             className="ml-auto p-0.5 rounded hover:bg-black/5 transition-colors"
+            aria-label="Đóng thông báo"
             title="Đóng thông báo"
           >
             <X className="w-3.5 h-3.5" />
@@ -287,9 +346,9 @@ export default function CamerasPage() {
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         {[
           { label: "Tổng Camera", value: stats.total, hint: "Đã cấu hình", color: "text-primary" },
-          { label: "Đang hoạt động", value: stats.active, hint: "Sẵn sàng nhận tín hiệu", color: "text-status-success" },
-          { label: "Làn vào", value: stats.entry, hint: "Camera ENTRY", color: "text-emerald-600" },
-          { label: "Làn ra", value: stats.exit, hint: "Camera EXIT", color: "text-rose-600" },
+          { label: "Đang bật", value: stats.active, hint: "Cấu hình đang kích hoạt", color: "text-primary" },
+          { label: "Đang chạy AI", value: stats.running, hint: "Phiên trực tiếp đang hoạt động", color: "text-status-success" },
+          { label: "Làn vào / ra", value: `${stats.entry} / ${stats.exit}`, hint: "ENTRY / EXIT", color: "text-emerald-600" },
         ].map((item) => (
           <div
             key={item.label}
@@ -311,11 +370,14 @@ export default function CamerasPage() {
         <div className="relative flex-1 min-w-[220px]">
           <Search className="w-4 h-4 text-content-muted absolute left-3.5 top-1/2 -translate-y-1/2" />
           <input
-            type="text"
+            type="search"
+            name="camera-search"
+            autoComplete="off"
+            aria-label="Tìm camera theo tên, mã, vị trí hoặc RTSP"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
             placeholder="Tìm theo tên, mã camera, vị trí hoặc RTSP..."
-            className="w-full pl-9 pr-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary placeholder:text-content-muted focus:outline-none focus:border-primary focus:bg-surface transition-colors"
+            className="w-full pl-9 pr-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary placeholder:text-content-muted focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 focus:bg-surface transition-colors"
           />
         </div>
 
@@ -348,9 +410,10 @@ export default function CamerasPage() {
 
           <button
             type="button"
-            onClick={loadCameras}
+            onClick={() => void loadCameras()}
             disabled={loading}
             className="p-1.5 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-muted border border-transparent hover:border-border transition-colors disabled:opacity-50"
+            aria-label="Làm mới danh sách camera"
             title="Làm mới danh sách"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin text-primary" : ""}`} />
@@ -433,6 +496,7 @@ export default function CamerasPage() {
         camera={editingCamera}
         onClose={closeForm}
         onSave={handleSave}
+        initialTest={editingTest}
       />
 
       {/* Snapshot preview modal */}
@@ -442,6 +506,9 @@ export default function CamerasPage() {
           onClick={closePreview}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Xem ảnh chụp từ camera"
             className="w-full max-w-3xl rounded-2xl bg-surface border border-border shadow-2xl overflow-hidden animate-in zoom-in-95 duration-150"
             onClick={(event) => event.stopPropagation()}
           >
@@ -472,6 +539,7 @@ export default function CamerasPage() {
                   type="button"
                   onClick={closePreview}
                   className="p-1.5 rounded-lg text-content-muted hover:text-content-primary hover:bg-surface-muted transition-colors"
+                  aria-label="Đóng ảnh xem trước"
                   title="Đóng"
                 >
                   <X className="w-4 h-4" />
@@ -549,13 +617,19 @@ export default function CamerasPage() {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="delete-camera-title"
             className="w-full max-w-md rounded-2xl bg-surface border border-border shadow-2xl p-6 animate-in zoom-in-95 duration-150"
             onClick={(event) => event.stopPropagation()}
           >
             <div className="w-11 h-11 rounded-xl bg-red-50 border border-red-200 text-status-error flex items-center justify-center mb-4">
               <Trash2 className="w-5 h-5" />
             </div>
-            <h3 className="font-heading font-black text-lg text-content-primary tracking-tight">
+            <h3
+              id="delete-camera-title"
+              className="font-heading font-black text-lg text-content-primary tracking-tight"
+            >
               Xóa camera này?
             </h3>
             <p className="text-xs text-content-secondary leading-relaxed mt-2">
@@ -584,7 +658,7 @@ export default function CamerasPage() {
                 ) : (
                   <Trash2 className="w-4 h-4" />
                 )}
-                <span>{busyId === deleteTarget.id ? "Đang xóa..." : "Xóa Camera"}</span>
+                <span>{busyId === deleteTarget.id ? "Đang xóa…" : "Xóa Camera"}</span>
               </button>
             </div>
           </div>

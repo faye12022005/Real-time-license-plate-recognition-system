@@ -68,7 +68,6 @@ def _to_record(row: sqlite3.Row) -> PlateRecord:
         plate_display=plate_display,
         province=province,
         plate_type=str(_value(row, "plate_type", "white")),
-        vehicle_type=str(_value(row, "vehicle_type", "car")),
         confidence_score=float(_value(row, "confidence_score", 0) or 0),
         quality_score=float(_value(row, "quality_score", 0) or 0),
         crop_image_url=str(_value(row, "crop_image_url", "")),

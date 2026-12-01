@@ -218,7 +218,7 @@ def test_live_lanes_link_exact_parking_events_and_ai_evidence(context, monkeypat
 
     entry = PlateRecord(
         "entry-1", "demo", "camera_0", 1, "51F12345", "51F-123.45", "TP.HCM",
-        "white", "car", 0.98, 0.9, "", 2100, "00:02", (now - timedelta(hours=4)).isoformat(),
+        "white", 0.98, 0.9, "", 2100, "00:02", (now - timedelta(hours=4)).isoformat(),
     )
     run_camera("2", entry)
     sessions_url = "/api/v1/parking/sessions"
@@ -281,7 +281,7 @@ def test_upload_history_media_trace_delete_and_events(context, monkeypatch):
             progress_callback(job)
             record = PlateRecord(
                 "rec-" + job_id, job_id, display_name, 1, "51F12345", "51F-123.45",
-                "TP.HCM", "white", "car", .98, .9, str(crop), 1000, "00:01", now,
+                "TP.HCM", "white", .98, .9, str(crop), 1000, "00:01", now,
                 video_url=str(video_path),
             )
             job.stage = "COMPLETED"
@@ -346,7 +346,7 @@ def test_camera_recordings_play_in_trace_without_becoming_uploads(context):
 
     observation = PlateRecord(
         "rec-camera", legacy_job.id, legacy_job.filename, 1, "51F12345", "51F-123.45",
-        "TP.HCM", "white", "car", 0.98, 0.9, "", 2570, "00:02", now,
+        "TP.HCM", "white", 0.98, 0.9, "", 2570, "00:02", now,
     )
     repo.default_repo.save_record(observation)
 

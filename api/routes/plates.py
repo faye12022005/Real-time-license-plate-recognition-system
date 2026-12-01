@@ -29,15 +29,12 @@ class PlateDeleteRequest(BaseModel):
 @router.get("/records")
 def get_plate_records(
     q: Optional[str] = Query(None, description="Search query string"),
-    vehicle_type: Optional[str] = Query(None, description="Filter by vehicle type"),
     job_id: Optional[str] = Query(None, description="Filter by video job ID"),
 ):
     """Retrieve list of recognized license plate records with optional filters."""
-    records = {r["id"]: record_payload(r) for r in list_plates(q=q, vehicle_type=vehicle_type, job_id=job_id)}
+    records = {r["id"]: record_payload(r) for r in list_plates(q=q, job_id=job_id)}
     for record in video_manager.latest_records():
         if job_id and record.get("job_id") != job_id:
-            continue
-        if vehicle_type and vehicle_type != "all" and record.get("vehicle_type") != vehicle_type:
             continue
         if q and normalize_plate(q) not in normalize_plate(record.get("plate_number", "")):
             continue
@@ -113,17 +110,17 @@ def simulate_realtime_plate_detection():
     from src.database.repository import insert_plate
 
     samples = [
-        ("51F88234", "51F-882.34", "TP. Hồ Chí Minh", "car"),
-        ("29A56789", "29A-567.89", "Hà Nội", "car"),
-        ("59P234567", "59-P2 345.67", "TP. Hồ Chí Minh", "motorcycle"),
-        ("43C12345", "43C-123.45", "Đà Nẵng", "truck"),
-        ("60B09876", "60B-098.76", "Đồng Nai", "bus"),
-        ("30E99999", "30E-999.99", "Hà Nội", "car"),
-        ("61A88888", "61A-888.88", "Bình Dương", "car"),
-        ("92A23456", "92A-234.56", "Quảng Nam", "car"),
-        ("79A11223", "79A-112.23", "Khánh Hòa", "car"),
+        ("51F88234", "51F-882.34", "TP. Hồ Chí Minh"),
+        ("29A56789", "29A-567.89", "Hà Nội"),
+        ("59P234567", "59-P2 345.67", "TP. Hồ Chí Minh"),
+        ("43C12345", "43C-123.45", "Đà Nẵng"),
+        ("60B09876", "60B-098.76", "Đồng Nai"),
+        ("30E99999", "30E-999.99", "Hà Nội"),
+        ("61A88888", "61A-888.88", "Bình Dương"),
+        ("92A23456", "92A-234.56", "Quảng Nam"),
+        ("79A11223", "79A-112.23", "Khánh Hòa"),
     ]
-    p_num, p_disp, prov, v_type = random.choice(samples)
+    p_num, p_disp, prov = random.choice(samples)
     rand_id = random.randint(100, 999)
     now = datetime.datetime.now(datetime.timezone.utc)
 
@@ -136,7 +133,6 @@ def simulate_realtime_plate_detection():
         "plate_display": p_disp,
         "province": prov,
         "plate_type": "white",
-        "vehicle_type": v_type,
         "confidence_score": round(random.uniform(0.93, 0.99), 2),
         "quality_score": round(random.uniform(0.89, 0.98), 2),
         "crop_image_url": "/static/captures/sample/sample_plate.jpg",

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import numpy as np
 
-from src.core.detector import map_vehicle_type, select_vehicle_for_plate
 from src.models import Detection
 from src.utils.image_processing import crop_with_padding
 
@@ -27,28 +26,6 @@ def test_detection_geometry() -> None:
     assert box.height == 40
     assert box.area == 1200
     assert box.center == (25.0, 40.0)
-
-
-def test_map_vehicle_type() -> None:
-    assert map_vehicle_type("motorbike") == "motorcycle"
-    assert map_vehicle_type("bicycle") == "motorcycle"
-    assert map_vehicle_type("van") == "car"
-    assert map_vehicle_type("truck") == "truck"
-    assert map_vehicle_type("unknown") == "car"
-
-
-def test_select_vehicle_prefers_smallest_containing_box() -> None:
-    plate = detection(100, 100, 140, 120, name="license_plate")
-    big_car = detection(0, 0, 400, 300, name="car")
-    small_car = detection(80, 80, 180, 150, name="car")
-
-    selected = select_vehicle_for_plate(plate, [big_car, small_car])
-    assert selected is small_car
-
-
-def test_select_vehicle_returns_none_without_vehicles() -> None:
-    plate = detection(100, 100, 140, 120, name="license_plate")
-    assert select_vehicle_for_plate(plate, []) is None
 
 
 def test_crop_with_padding_and_clamping() -> None:
