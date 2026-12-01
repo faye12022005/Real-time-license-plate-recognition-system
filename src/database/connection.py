@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import re
+import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from typing import Any, Iterator, Optional
 
 from config.settings import (
+    DEFAULT_ADMIN_EMAIL,
+    DEFAULT_ADMIN_PASSWORD,
+    DEFAULT_ADMIN_USERNAME,
     MYSQL_CHARSET,
     MYSQL_DATABASE,
     MYSQL_HOST,
@@ -432,6 +437,41 @@ def check_db_status(database: Optional[str] = None) -> dict[str, Any]:
         }
 
 
+def _seed_default_admin(cursor: Any) -> None:
+    """Create the default admin account once without overwriting existing users."""
+    cursor.execute(
+        "SELECT `id` FROM `users` WHERE `username` = %s LIMIT 1",
+        (DEFAULT_ADMIN_USERNAME,),
+    )
+    if cursor.fetchone() is not None:
+        return
+
+    from passlib.context import CryptContext
+
+    now = datetime.now(timezone.utc).isoformat()
+    password_hash = CryptContext(schemes=["bcrypt"], deprecated="auto").hash(
+        DEFAULT_ADMIN_PASSWORD
+    )
+    cursor.execute(
+        """
+        INSERT INTO `users`
+            (id, username, email, full_name, password_hash, role, is_active, created_at, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            f"USR-{uuid.uuid4().hex[:12]}",
+            DEFAULT_ADMIN_USERNAME,
+            DEFAULT_ADMIN_EMAIL,
+            "Administrator",
+            password_hash,
+            "ADMIN",
+            1,
+            now,
+            now,
+        ),
+    )
+
+
 def init_db(database: Optional[str] = None) -> None:
     """Create the database, tables and indexes if they do not exist."""
     name = _validate_database_name(database or MYSQL_DATABASE)
@@ -501,6 +541,7 @@ def init_db(database: Optional[str] = None) -> None:
                 """,
                 (live_source,),
             )
+            _seed_default_admin(cursor)
         conn.commit()
     except Exception:
         conn.rollback()
