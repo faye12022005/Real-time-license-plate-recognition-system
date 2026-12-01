@@ -21,14 +21,19 @@
       "id": "CAM-HTTP-e1c672b9"
     },
     {
+      "id": "CAM-HTTP-2f0454a4",
       "name": "Camera Điện Thoại (IP Webcam)",
-      "source": "http://192.168.31.114:8080/video",
+      "source": "https://192.168.1.2:8080/video",
       "camera_type": "ENTRY",
       "location": "Cổng vào",
       "resolution": "1920x1080",
       "fps_limit": 25,
       "is_active": 1,
-      "id": "CAM-HTTP-f1955fb6"
+      "parking_enabled": 0,
+      "two_way_entry_sign": "down",
+      "last_heartbeat": null,
+      "created_at": "",
+      "updated_at": ""
     }
   ]
 }
