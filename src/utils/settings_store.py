@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field
 
 from config.settings import CAPTURES_DIR, DATA_DIR, PARKING_DIR, SAMPLES_DIR
 
@@ -22,7 +22,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
         "auto_open_enabled": True,
         "auto_open_min_confidence": 90,
         "barrier_open_seconds": 5,
-        "min_confidence": 80,
         "plate_tolerance": 1,
         "evidence_mode": "both",
     },
@@ -38,16 +37,8 @@ class AIConfiguration(BaseModel):
     auto_open_enabled: bool = True
     auto_open_min_confidence: int = Field(default=90, ge=70, le=100)
     barrier_open_seconds: int = Field(default=5, ge=1, le=60)
-    min_confidence: int = Field(default=80, ge=50, le=100)
     plate_tolerance: int = Field(default=1, ge=0, le=2)
     evidence_mode: Literal["crop", "full", "both"] = "both"
-
-    @model_validator(mode="after")
-    def check_threshold_order(self):
-        if self.auto_open_min_confidence < self.min_confidence:
-            raise ValueError("Ngưỡng mở barie phải lớn hơn hoặc bằng ngưỡng nhận diện tối thiểu.")
-        return self
-
 
 class StorageConfiguration(BaseModel):
     auto_cleanup_enabled: bool = False
@@ -86,11 +77,6 @@ def load_settings() -> Dict[str, Any]:
         if not isinstance(stored, dict):
             raise ValueError("Settings root must be a JSON object")
         merged = _deep_merge(DEFAULT_SETTINGS, stored)
-        # Older files allowed the minimum to exceed the barrier threshold.
-        ai = merged.get("ai", {})
-        ai["auto_open_min_confidence"] = max(
-            ai["auto_open_min_confidence"], ai["min_confidence"],
-        )
         return validate_settings(merged)
     except Exception:
         return copy.deepcopy(DEFAULT_SETTINGS)

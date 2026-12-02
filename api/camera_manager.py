@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from api.camera_replay import CameraReplay, REPLAY_FPS
-from api.parking_lane import find_parking_lane, register_lane_observations
+from api.parking_lane import TWO_WAY_MIN_TRAVEL_PX, find_parking_lane, register_lane_observations
 from api.realtime import realtime_manager
 from api.serializers import record_payload
 from config import settings
@@ -128,6 +128,11 @@ class CameraSession:
                 frame_callback=self._on_frame,
                 record_callback=self._on_records,
                 stream_max_fps=max(REPLAY_FPS, self.options.stream_max_fps),
+                direction_min_travel_px=(
+                    TWO_WAY_MIN_TRAVEL_PX
+                    if self._parking_lane and self._parking_lane.get("camera_type") == "TWO_WAY"
+                    else 0.0
+                ),
             )
             with self._condition:
                 self.result = result

@@ -5,8 +5,8 @@ from __future__ import annotations
 from api.serializers import media_url
 from src.models import PlateRecord
 from src.utils.camera_store import normalize_stream_url
-from src.utils.settings_store import load_settings
 from src.utils.source import parse_camera_source
+from api.realtime import realtime_manager
 
 # Xe phải di chuyển tối thiểu chừng này pixel mới đủ tin cậy để suy ra chiều.
 TWO_WAY_MIN_TRAVEL_PX = 24.0
@@ -85,21 +85,18 @@ def _queue_direction_unknown(lane: dict, record: PlateRecord) -> None:
 def register_lane_observations(lane: dict, recording_id: str, records: list[PlateRecord]) -> None:
     from src.database.repository import record_camera_parking_event
 
-    try:
-        threshold = float(load_settings()["ai"]["min_confidence"]) / 100.0
-    except (KeyError, TypeError, ValueError):
-        threshold = 0.8
-    threshold = max(0.0, min(1.0, threshold))
     for record in records:
-        if record.confidence_score < threshold:
-            continue
-
         direction = lane.get("camera_type")
         if direction == "TWO_WAY":
             direction = resolve_two_way_direction(record, lane.get("two_way_entry_sign"))
             if direction is None:
                 # Không xác định được chiều: chuyển bảo vệ xử lý thay vì đoán.
                 _queue_direction_unknown(lane, record)
+                realtime_manager.broadcast_sync("security_alert", {
+                    "type": "DIRECTION_UNKNOWN",
+                    "plate_display": record.plate_display,
+                    "message": f"Chưa xác định được hướng ra/vào của {record.plate_display}. Kiểm tra hàng chờ ngoại lệ và hướng xe vào của Camera.",
+                })
                 continue
 
         lane_for_record = {**lane, "camera_type": direction}

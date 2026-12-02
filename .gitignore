@@ -72,6 +72,8 @@ data/output/*
 !data/output/.gitkeep
 data/parking/*
 !data/parking/.gitkeep
+data/parking_captures/*
+!data/parking_captures/.gitkeep
 data/models/*
 !data/models/.gitkeep
 data/sample_videos/*
@@ -93,6 +95,9 @@ output/
 # Screenshot output from UI verification
 shots/
 /sidebar-*.png
+/parking-after-*.png
+/parking-checkin-*.png
+/login-after.yaml
 
 # Playwright test artifacts
 playwright-report/

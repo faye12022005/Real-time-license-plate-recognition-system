@@ -287,10 +287,7 @@ def test_live_lanes_link_exact_parking_events_and_ai_evidence(context, monkeypat
     run_camera("2", entry)
     sessions_url = "/api/v1/parking/sessions"
     assert client.get(sessions_url).json() == []
-    low_confidence = replace(entry, id="entry-low-confidence", confidence_score=0.2)
-    assert run_camera("0", low_confidence)
-    assert client.get(sessions_url).json() == []
-
+    entry = replace(entry, confidence_score=0.2)
     entry_recording = run_camera("0", entry, entry, replace(entry, id="entry-duplicate"))
     [parked] = client.get(sessions_url).json()
     session_url = f"{sessions_url}/{parked['id']}"
@@ -497,7 +494,7 @@ def test_live_barrier_uses_saved_thresholds_and_waits_for_exit_confirmation(cont
     observed_events = []
     monkeypatch.setattr(repo, "notify_realtime", lambda event, data=None: observed_events.append((event, data)))
     response = client.put("/api/v1/settings", json={"ai": {
-        "min_confidence": 80, "auto_open_min_confidence": 90, "barrier_open_seconds": 10,
+        "auto_open_min_confidence": 90, "barrier_open_seconds": 10,
     }})
     assert response.status_code == 200
     now = datetime.now(timezone.utc)
@@ -507,7 +504,7 @@ def test_live_barrier_uses_saved_thresholds_and_waits_for_exit_confirmation(cont
         "white", .85, .9, "", 0, "00:00", (now - timedelta(hours=1)).isoformat(),
     )
     register_lane_observations(lane, "video-entry", [replace(record, confidence_score=.79)])
-    assert client.get("/api/v1/parking/sessions").json() == []
+    assert len(client.get("/api/v1/parking/sessions").json()) == 1
     register_lane_observations(lane, "video-entry", [record])
     assert len(client.get("/api/v1/parking/sessions").json()) == 1
     assert not [event for event, _ in observed_events if event == "barrier_open"]

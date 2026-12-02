@@ -85,7 +85,7 @@ Migration loại bỏ trường phân loại vé và bảng đăng ký xe cũ. P
 
 ## Camera và bằng chứng
 
-Backend xử lý camera độc lập với trang đang mở. Ngưỡng đọc biển số được kiểm tra trước khi ghi lượt. Ngưỡng yêu cầu mở barie phải lớn hơn hoặc bằng ngưỡng tối thiểu, lượt ra cần được xác nhận.
+Backend xử lý camera độc lập với trang đang mở. Biển số hợp lệ đã nhận diện được ghi lượt xe mà không lọc thêm theo độ tin cậy. Ngưỡng tự mở barie được cấu hình riêng; lượt ra cần được xác nhận.
 
 Tua lại dùng HLS H.264 theo phiên. Backend lưu từ khung hình đầu trong thư mục tạm, trình duyệt tải đoạn cần phát. Lịch sử tua hiện thuộc phiên backend và cần được bổ sung đánh chỉ mục để khôi phục qua lần khởi động lại. Tốc độ khung hình mới phụ thuộc nguồn và khả năng chạy AI.
 

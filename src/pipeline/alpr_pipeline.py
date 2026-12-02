@@ -406,6 +406,7 @@ class ALPRPipeline:
         record_callback: Callable[[list[PlateRecord]], None] | None = None,
         plate_cooldown_seconds: float = settings.REALTIME_PLATE_COOLDOWN_SECONDS,
         stream_max_fps: float = 12.0,
+        direction_min_travel_px: float = 0.0,
     ) -> ProcessingResult:
         """Process a live camera/stream and emit plate records as they are confirmed.
 
@@ -543,6 +544,7 @@ class ALPRPipeline:
                         job=job,
                         video_source=source_url,
                         crops_dir=crops_dir,
+                        direction_min_travel_px=direction_min_travel_px,
                     )
                     new_records = self._suppress_recent_plates(
                         new_records,
@@ -738,6 +740,7 @@ class ALPRPipeline:
         job: VideoJob,
         video_source: str,
         crops_dir: Path,
+        direction_min_travel_px: float = 0.0,
     ) -> list[PlateRecord]:
         """Emit records for tracks that reached the support threshold and drop expired state."""
         active_tracks = set(self.tracker.tracks.keys())
@@ -750,6 +753,14 @@ class ALPRPipeline:
                     states.pop(track_id, None)
                 continue
             if self._is_candidate_ready(state):
+                # Keep observing a two-way track after OCR is ready. Otherwise
+                # two early OCR votes freeze a near-zero trajectory forever.
+                if is_active and direction_min_travel_px > 0:
+                    start = state.start_center
+                    end = state.last_center
+                    travel = max(abs(end[0] - start[0]), abs(end[1] - start[1])) if start and end else 0.0
+                    if travel < direction_min_travel_px:
+                        continue
                 eligible[track_id] = state
             elif not is_active:
                 states.pop(track_id, None)

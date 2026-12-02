@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { isAxiosError } from "axios";
@@ -17,7 +17,6 @@ import {
   LogIn,
   LogOut,
   Clock,
-  DollarSign,
   Camera,
   Search,
   Filter,
@@ -27,11 +26,8 @@ import {
   RefreshCw,
   Eye,
   ShieldCheck,
-  ArrowRight,
   Loader2,
   X,
-  CreditCard,
-  Sparkles,
 } from "lucide-react";
 
 interface SecurityAlertEvent {
@@ -96,7 +92,7 @@ export default function ParkingManagementPage() {
   const requiresPayment = Boolean(selectedSessionForDetail && selectedSessionForDetail.parking_fee > 0);
 
   // Form Check-in State
-  const [checkInCameraId, setCheckInCameraId] = useState("CAM-IN-01");
+  const [checkInCameraId, setCheckInCameraId] = useState("");
   const [checkInPlate, setCheckInPlate] = useState("");
   const [checkInNotes, setCheckInNotes] = useState("");
   const [checkInFile, setCheckInFile] = useState<File | null>(null);
@@ -105,7 +101,7 @@ export default function ParkingManagementPage() {
   const [checkInError, setCheckInError] = useState<string | null>(null);
 
   // Form Check-out State
-  const [checkOutCameraId, setCheckOutCameraId] = useState("CAM-OUT-01");
+  const [checkOutCameraId, setCheckOutCameraId] = useState("");
   const [checkOutPlate, setCheckOutPlate] = useState("");
   const [checkOutSessionId, setCheckOutSessionId] = useState<string>("");
   const [checkOutNotes, setCheckOutNotes] = useState("");
@@ -117,6 +113,15 @@ export default function ParkingManagementPage() {
 
   const fileInputCheckInRef = useRef<HTMLInputElement>(null);
   const fileInputCheckOutRef = useRef<HTMLInputElement>(null);
+
+  const entryCameras = useMemo(
+    () => cameras.filter((camera) => camera.camera_type === "ENTRY" || camera.camera_type === "TWO_WAY"),
+    [cameras],
+  );
+  const exitCameras = useMemo(
+    () => cameras.filter((camera) => camera.camera_type === "EXIT" || camera.camera_type === "TWO_WAY"),
+    [cameras],
+  );
 
   const loadData = async () => {
     setIsLoading(true);
@@ -142,6 +147,16 @@ export default function ParkingManagementPage() {
   useEffect(() => {
     loadData();
   }, [statusFilter]);
+
+  // Chỉ dùng camera thật đã cấu hình; không giữ mã camera mặc định.
+  useEffect(() => {
+    setCheckInCameraId((current) =>
+      entryCameras.some((camera) => camera.id === current) ? current : entryCameras[0]?.id ?? ""
+    );
+    setCheckOutCameraId((current) =>
+      exitCameras.some((camera) => camera.id === current) ? current : exitCameras[0]?.id ?? ""
+    );
+  }, [entryCameras, exitCameras]);
 
   useEffect(() => {
     if (!detailId) return;
@@ -224,6 +239,9 @@ export default function ParkingManagementPage() {
     setCheckInError(null);
 
     try {
+      if (!checkInCameraId) {
+        throw new Error("Chưa có camera làn vào được cấu hình. Hãy thêm camera trước khi ghi nhận.");
+      }
       if (checkInFile) {
         const formData = new FormData();
         formData.append("camera_id", checkInCameraId);
@@ -271,6 +289,9 @@ export default function ParkingManagementPage() {
     setCheckOutError(null);
 
     try {
+      if (!checkOutCameraId) {
+        throw new Error("Chưa có camera làn ra được cấu hình. Hãy thêm camera trước khi ghi nhận.");
+      }
       let resultSession: ParkingSession;
       if (checkOutFile) {
         const formData = new FormData();
@@ -410,7 +431,7 @@ export default function ParkingManagementPage() {
       )}
 
       {/* KPI Cards Thống Kê Bãi Xe */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         {/* Đang trong bãi */}
         <div className="bg-surface border border-border rounded-bento p-5 shadow-bento space-y-1">
           <div className="flex items-center justify-between text-content-muted">
@@ -455,23 +476,7 @@ export default function ParkingManagementPage() {
             {stats ? stats.exits_today : "--"}
           </div>
           <p className="text-[11px] text-content-muted">
-            Đối soát ảnh xe vào & cước phí tự động
-          </p>
-        </div>
-
-        {/* Doanh thu hôm nay */}
-        <div className="bg-surface border border-border rounded-bento p-5 shadow-bento space-y-1">
-          <div className="flex items-center justify-between text-content-muted">
-            <span className="text-xs font-bold uppercase tracking-wider">Doanh thu thu ngân</span>
-            <div className="p-2 rounded-lg bg-purple-50 text-accent-purple">
-              <DollarSign className="w-4 h-4" />
-            </div>
-          </div>
-          <div className="text-2xl font-black text-content-primary font-heading">
-            {stats ? stats.revenue_today_vnd.toLocaleString("vi-VN") : "--"} <span className="text-xs font-bold text-content-muted">đ</span>
-          </div>
-          <p className="text-[11px] text-content-muted">
-            Cước phí thu tại cổng ra theo thời lượng gửi xe
+            Đối soát ảnh xe vào/ra tự động
           </p>
         </div>
       </div>
@@ -486,7 +491,7 @@ export default function ParkingManagementPage() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Tìm theo biển số xe (VD: 51F-882.34)..."
+              placeholder="Tìm theo biển số xe…"
               className="w-full pl-9 pr-3 py-2 text-xs bg-surface-muted border border-border rounded-xl text-content-primary placeholder:text-content-muted focus:outline-none focus:border-primary font-mono"
             />
           </div>
@@ -541,7 +546,6 @@ export default function ParkingManagementPage() {
                   <th className="py-3 px-3">Thời Gian Ra</th>
                   <th className="py-3 px-3">Thời Lượng</th>
                   <th className="py-3 px-3">Đối Soát Lúc Ra</th>
-                  <th className="py-3 px-3">Cước Phí</th>
                   <th className="py-3 px-3">Trạng Thái</th>
                   <th className="py-3 px-3 text-right">Thao Tác</th>
                 </tr>
@@ -631,11 +635,6 @@ export default function ParkingManagementPage() {
                         )}
                       </td>
 
-                      {/* Cước phí */}
-                      <td className="py-3 px-3 font-mono font-bold text-xs text-content-primary">
-                        <span>{item.parking_fee.toLocaleString("vi-VN")} đ</span>
-                      </td>
-
                       {/* Trạng thái */}
                       <td className="py-3 px-3">
                         {awaitingExit ? (
@@ -720,24 +719,34 @@ export default function ParkingManagementPage() {
             <form onSubmit={handleCheckInSubmit} className="space-y-4">
               {/* Chọn camera cổng vào */}
               <div className="space-y-1">
-                <label className="text-xs font-semibold text-content-primary">
+                <label htmlFor="check-in-camera" className="text-xs font-semibold text-content-primary">
                   Camera Cổng Làn Vào:
                 </label>
                 <select
+                  id="check-in-camera"
                   value={checkInCameraId}
                   onChange={(e) => setCheckInCameraId(e.target.value)}
-                  className="w-full text-xs bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary"
+                  disabled={entryCameras.length === 0}
+                  className="w-full text-xs bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary disabled:opacity-60"
                 >
-                  {cameras.length > 0 ? (
-                    cameras.map((c) => (
+                  {entryCameras.length > 0 ? (
+                    entryCameras.map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} ({c.id} - {c.location})
                       </option>
                     ))
                   ) : (
-                    <option value="CAM-IN-01">Camera Cổng Vào Làn 1 (CAM-IN-01)</option>
+                    <option value="">Chưa có camera làn vào</option>
                   )}
                 </select>
+                {entryCameras.length === 0 && (
+                  <p className="text-[10px] text-amber-700">
+                    Chưa có camera làn vào được cấu hình.{" "}
+                    <Link href="/cameras" className="font-semibold underline">
+                      Cấu hình camera
+                    </Link>
+                  </p>
+                )}
               </div>
 
               {/* Upload ảnh xe vào (Tùy chọn hoặc khuyên dùng) */}
@@ -791,7 +800,7 @@ export default function ParkingManagementPage() {
                     type="text"
                     value={checkInPlate}
                     onChange={(e) => setCheckInPlate(e.target.value.toUpperCase())}
-                    placeholder="VD: 51F-882.34"
+                    placeholder="Nhập biển số xe…"
                     className="w-full text-xs font-mono bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary uppercase"
                   />
                 </div>
@@ -831,7 +840,7 @@ export default function ParkingManagementPage() {
                 <button
                   type="submit"
                   disabled={isSubmittingCheckIn}
-                  className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors shadow-sm flex items-center gap-1.5"
+                  className="px-4 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
                 >
                   {isSubmittingCheckIn ? (
                     <>
@@ -865,7 +874,7 @@ export default function ParkingManagementPage() {
                     Ghi Nhận Xe Ra Bãi (Check-out)
                   </h3>
                   <p className="text-xs text-content-muted">
-                    Đối soát biển số lúc vào và tính cước phí tự động
+                    Đối soát biển số lúc vào và lúc ra tự động
                   </p>
                 </div>
               </div>
@@ -886,7 +895,7 @@ export default function ParkingManagementPage() {
                     Check-out Hoàn Tất Thành Công!
                   </h4>
                   <p className="text-xs text-content-muted">
-                    Phương tiện đã được thanh toán và rời bãi đỗ xe an toàn
+                    Phương tiện đã được xác nhận rời bãi an toàn
                   </p>
                 </div>
 
@@ -917,12 +926,6 @@ export default function ParkingManagementPage() {
                       )}
                     </span>
                   </div>
-                  <div className="flex justify-between items-center pt-1 text-sm font-bold">
-                    <span className="text-content-primary">Cước phí cần thu:</span>
-                    <span className="text-primary text-base font-mono">
-                      {checkOutSuccessResult.parking_fee.toLocaleString("vi-VN")} đ
-                    </span>
-                  </div>
                 </div>
 
                 <div className="flex justify-end pt-2">
@@ -942,24 +945,34 @@ export default function ParkingManagementPage() {
               <form onSubmit={handleCheckOutSubmit} className="space-y-4">
                 {/* Chọn camera cổng ra */}
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-content-primary">
+                  <label htmlFor="check-out-camera" className="text-xs font-semibold text-content-primary">
                     Camera Cổng Làn Ra:
                   </label>
                   <select
+                    id="check-out-camera"
                     value={checkOutCameraId}
                     onChange={(e) => setCheckOutCameraId(e.target.value)}
-                    className="w-full text-xs bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary"
+                    disabled={exitCameras.length === 0}
+                    className="w-full text-xs bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary disabled:opacity-60"
                   >
-                    {cameras.length > 0 ? (
-                      cameras.map((c) => (
+                    {exitCameras.length > 0 ? (
+                      exitCameras.map((c) => (
                         <option key={c.id} value={c.id}>
                           {c.name} ({c.id} - {c.location})
                         </option>
                       ))
                     ) : (
-                      <option value="CAM-OUT-01">Camera Cổng Ra Làn 2 (CAM-OUT-01)</option>
+                      <option value="">Chưa có camera làn ra</option>
                     )}
                   </select>
+                  {exitCameras.length === 0 && (
+                    <p className="text-[10px] text-amber-700">
+                      Chưa có camera làn ra được cấu hình.{" "}
+                      <Link href="/cameras" className="font-semibold underline">
+                        Cấu hình camera
+                      </Link>
+                    </p>
+                  )}
                 </div>
 
                 {/* Upload ảnh xe ra */}
@@ -1012,7 +1025,7 @@ export default function ParkingManagementPage() {
                     type="text"
                     value={checkOutPlate}
                     onChange={(e) => setCheckOutPlate(e.target.value.toUpperCase())}
-                    placeholder="VD: 51F-882.34"
+                    placeholder="Nhập biển số xe…"
                     className="w-full text-xs font-mono bg-surface-muted border border-border rounded-xl px-3 py-2 text-content-primary focus:outline-none focus:border-primary uppercase"
                   />
                 </div>
@@ -1050,7 +1063,7 @@ export default function ParkingManagementPage() {
                   <button
                     type="submit"
                     disabled={isSubmittingCheckOut}
-                    className="px-4 py-2 text-xs font-bold text-white bg-primary hover:bg-primary-hover rounded-xl transition-colors shadow-sm flex items-center gap-1.5"
+                    className="px-4 py-2 text-xs font-bold text-white bg-primary hover:bg-primary-hover rounded-xl transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
                   >
                     {isSubmittingCheckOut ? (
                       <>
@@ -1060,7 +1073,7 @@ export default function ParkingManagementPage() {
                     ) : (
                       <>
                         <LogOut className="w-3.5 h-3.5" />
-                        <span>Xác nhận Xe Ra & Tính Tiền</span>
+                        <span>Xác nhận Xe Ra</span>
                       </>
                     )}
                   </button>
@@ -1123,7 +1136,7 @@ export default function ParkingManagementPage() {
                   )}
                 </div>
                 <div className="text-[11px] text-content-muted space-y-0.5">
-                  <p>Cổng: <span className="text-content-primary font-medium">{selectedSessionForDetail.entry_gate_name || "Cổng chính"}</span></p>
+                  <p>Cổng: <span className="text-content-primary font-medium">{selectedSessionForDetail.entry_gate_name || "--"}</span></p>
                   <p>Độ tin cậy: <span className="font-bold text-emerald-600">{(selectedSessionForDetail.entry_confidence * 100).toFixed(0)}%</span></p>
                 </div>
                 <ParkingEvidenceVideo
@@ -1179,16 +1192,6 @@ export default function ParkingManagementPage() {
               </div>
             </div>
 
-            {/* Thông tin Cước phí */}
-            <div className="p-3.5 bg-surface-muted rounded-xl border border-border grid grid-cols-2 gap-3 text-xs">
-              <div>
-                <p className="text-content-muted">Cước phí gửi xe:</p>
-                <p className="font-bold text-primary font-mono text-sm mt-0.5">
-                  {selectedSessionForDetail.parking_fee.toLocaleString("vi-VN")} đ
-                </p>
-              </div>
-            </div>
-
             {confirmExitError && <p role="alert" className="text-xs text-status-error">{confirmExitError}</p>}
             <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
               {exitPending && (
@@ -1207,7 +1210,7 @@ export default function ParkingManagementPage() {
                     disabled={isConfirmingExit}
                     className="rounded-xl bg-primary px-4 py-2 text-xs font-semibold text-white hover:bg-primary-hover disabled:opacity-50"
                   >
-                    {isConfirmingExit ? "Đang xử lý…" : requiresPayment ? "Xác nhận đã thu phí và cho xe ra" : "Xác nhận xe ra"}
+                    {isConfirmingExit ? "Đang xử lý…" : "Xác nhận xe ra"}
                   </button>
                 </>
               )}

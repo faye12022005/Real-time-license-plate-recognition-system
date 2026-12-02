@@ -181,10 +181,8 @@ class CameraConnector:
         self,
         frame: np.ndarray,
         fallback_plate: Optional[str],
-        min_confidence: float,
-        direction_label: str,
     ) -> Tuple[str, float, Optional[np.ndarray]]:
-        """Detect + OCR a plate, enforcing the configured confidence threshold."""
+        """Detect + OCR a plate, without a parking confidence threshold."""
         detections = self.detector.predict(frame)
         plate_str = fallback_plate or ""
         confidence = 0.0  # Manual input is not an AI confidence score.
@@ -212,13 +210,6 @@ class CameraConnector:
 
         if not plate_str:
             raise ValueError("Không nhận diện được biển số. Vui lòng chụp lại hoặc nhập biển số thủ công.")
-
-        if confidence < min_confidence and not fallback_plate:
-            raise ValueError(
-                f"Độ tin cậy nhận diện biển số {direction_label} chỉ đạt "
-                f"{confidence * 100:.1f}%, thấp hơn ngưỡng cấu hình "
-                f"{min_confidence * 100:.0f}%. Vui lòng chụp lại hoặc nhập biển số thủ công."
-            )
 
         return plate_str, confidence, cropped_roi
 
@@ -278,18 +269,12 @@ class CameraConnector:
             )
 
         ai_settings = self._ai_settings()
-        try:
-            min_confidence = max(0.0, min(1.0, float(ai_settings.get("min_confidence", 80)) / 100.0))
-        except (TypeError, ValueError):
-            min_confidence = 0.8
         evidence_mode = str(ai_settings.get("evidence_mode", "both"))
 
         try:
             plate_str, confidence, cropped_roi = self._recognize_plate(
                 frame=frame,
                 fallback_plate=fallback_plate,
-                min_confidence=min_confidence,
-                direction_label="lúc vào",
             )
         except ValueError as exc:
             self._create_unreadable_exception(
@@ -367,18 +352,12 @@ class CameraConnector:
             )
 
         ai_settings = self._ai_settings()
-        try:
-            min_confidence = max(0.0, min(1.0, float(ai_settings.get("min_confidence", 80)) / 100.0))
-        except (TypeError, ValueError):
-            min_confidence = 0.8
         evidence_mode = str(ai_settings.get("evidence_mode", "both"))
 
         try:
             plate_str, confidence, cropped_roi = self._recognize_plate(
                 frame=frame,
                 fallback_plate=fallback_plate,
-                min_confidence=min_confidence,
-                direction_label="lúc ra",
             )
         except ValueError as exc:
             self._create_unreadable_exception(

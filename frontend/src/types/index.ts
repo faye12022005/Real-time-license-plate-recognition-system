@@ -289,7 +289,6 @@ export interface AISettings {
   auto_open_enabled: boolean;
   auto_open_min_confidence: number;
   barrier_open_seconds: number;
-  min_confidence: number;
   plate_tolerance: number;
   evidence_mode: "crop" | "full" | "both";
 }

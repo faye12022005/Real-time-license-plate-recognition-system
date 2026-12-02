@@ -10,7 +10,7 @@ Phạm vi hiện tại gồm nhận diện, truy vết biển số, camera theo 
 - Ghi lượt vào, ghép lượt ra chính xác, chờ xác nhận và đối chiếu ảnh/video.
 - Hàng chờ ngoại lệ, sửa biển kèm lý do, báo cáo, bàn giao ca và CSV.
 - Đăng nhập, quyền ADMIN/GUARD/VIEWER và nhật ký thao tác.
-- Cấu hình AI & Barie, lưu trữ, kiểm tra giá trị trước khi lưu. Camera trực tiếp và chụp ảnh dùng cùng ngưỡng tự động.
+- Cấu hình AI & Barie, lưu trữ, kiểm tra giá trị trước khi lưu. Camera trực tiếp và chụp ảnh ghi nhận biển số không qua ngưỡng độ tin cậy bổ sung; ngưỡng tự mở barie được áp dụng riêng.
 - API thiết bị barie, thanh toán và đối soát có nền tảng mô phỏng.
 
 ## Việc tiếp theo

@@ -199,6 +199,38 @@ def test_collect_realtime_records_emits_ready_track_once() -> None:
     ) == []
 
 
+def test_two_way_record_waits_for_motion_after_ocr_is_ready() -> None:
+    pipeline = make_pipeline()
+    pipeline.tracker = SimpleNamespace(tracks={1: object()})
+    state = make_state(1, "51F88234", 0.90, 1000, votes=2)
+    state.observe_center((100, 100))
+    state.observe_center((100, 101))
+    states = {1: state}
+    kwargs = dict(states=states, job=VideoJob(id="job-camera", filename="camera_0", file_size_bytes=0),
+                  video_source="camera_0", crops_dir=Path("."), direction_min_travel_px=24)
+    assert pipeline._collect_realtime_records(**kwargs) == []
+    assert not state.emitted
+    state.observe_center((100, 140))
+    records = pipeline._collect_realtime_records(**kwargs)
+    assert len(records) == 1
+    assert records[0].motion_dy == 40
+    assert state.emitted
+    assert pipeline._collect_realtime_records(**kwargs) == []
+
+
+def test_two_way_expired_track_still_emits_for_manual_direction_review() -> None:
+    pipeline = make_pipeline()
+    pipeline.tracker = SimpleNamespace(tracks={})
+    state = make_state(1, "51F88234", 0.90, 1000, votes=2)
+    state.observe_center((100, 100))
+    records = pipeline._collect_realtime_records(
+        states={1: state}, job=VideoJob(id="job-camera", filename="camera_0", file_size_bytes=0),
+        video_source="camera_0", crops_dir=Path("."), direction_min_travel_px=24,
+    )
+    assert len(records) == 1
+    assert records[0].motion_dy == 0
+
+
 def test_collect_realtime_records_drops_expired_unconfirmed_track() -> None:
     pipeline = make_pipeline()
     pipeline.tracker = SimpleNamespace(tracks={})

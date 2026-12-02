@@ -187,6 +187,24 @@ def test_two_way_camera_configuration_is_persisted(context):
     })
     assert resp.status_code == 422
 
+
+@pytest.mark.parametrize("confidence", [0.31, 0.69797, 0.75989])
+def test_low_confidence_observation_creates_entry_and_exit(context, monkeypatch, confidence):
+    events = []
+    monkeypatch.setattr(repo, "notify_realtime", lambda event, data=None: events.append((event, data)))
+    record = _record("51F88234", dy=140)
+    record.confidence_score = confidence
+    lane = {"id": "CAM-LOW", "name": "Gate", "camera_type": "ENTRY"}
+    register_lane_observations(lane, "recording-low", [record])
+    sessions = context.get("/api/v1/parking/sessions?plate=51F88234").json()
+    assert len(sessions) == 1
+    exit_record = _record("51F88234", dy=-140)
+    exit_record.confidence_score = confidence
+    register_lane_observations({**lane, "camera_type": "EXIT"}, "recording-low", [exit_record])
+    detail = context.get(f"/api/v1/parking/sessions/{sessions[0]['id']}").json()
+    assert detail["exit_detected_at"] is not None
+    assert not [event for event, _ in events if event == "barrier_open"]
+
 def test_live_camera_records_reach_parking_sessions(context, monkeypatch):
     """Một record từ camera đang chạy phải đi qua lane DB tới phiên gửi xe."""
     from api.camera_manager import CameraSession, CameraStartOptions

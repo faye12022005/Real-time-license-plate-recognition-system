@@ -36,7 +36,6 @@ const FALLBACK_SETTINGS: SystemSettings = {
     auto_open_enabled: true,
     auto_open_min_confidence: 90,
     barrier_open_seconds: 5,
-    min_confidence: 80,
     plate_tolerance: 1,
     evidence_mode: "both",
   },
@@ -212,7 +211,6 @@ function SettingsContent() {
   const updateAI = (patch: Partial<AISettings>) => {
     setSettings((prev) => {
       const ai = { ...prev.ai, ...patch };
-      ai.auto_open_min_confidence = Math.max(ai.auto_open_min_confidence, ai.min_confidence);
       return { ...prev, ai };
     });
   };
@@ -339,37 +337,20 @@ function SettingsContent() {
                 description="Phát yêu cầu mở barie cho lượt vào đạt ngưỡng AI. Lượt ra cần khớp biển số và được xác nhận hoàn tất."
               />
 
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-5">
                 <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
                   <Field
                     label={`Ngưỡng mở barie tự động: ${settings.ai.auto_open_min_confidence}%`}
-                    hint="Phải lớn hơn hoặc bằng ngưỡng nhận diện tối thiểu."
+                    hint="Chỉ áp dụng khi yêu cầu tự động mở barie; không chặn ghi nhận lượt xe."
                   >
                     <input
                       type="range"
-                      min={Math.max(70, settings.ai.min_confidence)}
+                      min={70}
                       max={100}
                       step={1}
                       className="w-full accent-primary"
                       value={settings.ai.auto_open_min_confidence}
                       onChange={(event) => updateAI({ auto_open_min_confidence: Number(event.target.value) })}
-                    />
-                  </Field>
-                </div>
-
-                <div className="space-y-3 rounded-xl border border-border bg-surface-muted/40 p-4">
-                  <Field
-                    label={`Ngưỡng nhận diện tối thiểu: ${settings.ai.min_confidence}%`}
-                    hint="Lọc kết quả đọc biển số trước khi ghi lượt xe. Nhập tay cần bảo vệ xác nhận."
-                  >
-                    <input
-                      type="range"
-                      min={50}
-                      max={100}
-                      step={1}
-                      className="w-full accent-primary"
-                      value={settings.ai.min_confidence}
-                      onChange={(event) => updateAI({ min_confidence: Number(event.target.value) })}
                     />
                   </Field>
                 </div>
@@ -416,7 +397,7 @@ function SettingsContent() {
               </div>
 
               <div className="rounded-xl border border-border bg-surface-muted/50 p-4 text-[11px] leading-relaxed text-content-muted">
-                Kết quả AI đạt <strong className="text-content-primary">{settings.ai.min_confidence}%</strong> được dùng để ghi lượt xe.
+                Biển số đã nhận diện được ghi nhận lượt xe mà không lọc thêm theo độ tin cậy.
                 Yêu cầu mở barie cần đạt <strong className="text-content-primary">{settings.ai.auto_open_min_confidence}%</strong>.
                 Lượt ra từ camera vẫn chờ bảo vệ đối chiếu và xác nhận thu phí.
                 Cài đặt có hiệu lực sau khi lưu cho các lượt nhận diện tiếp theo.

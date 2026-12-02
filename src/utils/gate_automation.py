@@ -22,10 +22,7 @@ def apply_gate_automation(
         session["barrier_reason"] = "Lượt ra cần khớp biển số và được xác nhận."
         return session
 
-    threshold = max(
-        float(ai_settings.get("auto_open_min_confidence", 90)),
-        float(ai_settings.get("min_confidence", 80)),
-    ) / 100
+    threshold = float(ai_settings.get("auto_open_min_confidence", 90)) / 100
     if not math.isfinite(confidence) or confidence <= 0 or confidence < threshold:
         session["barrier_reason"] = f"Độ tin cậy AI chưa đạt ngưỡng mở barie {threshold * 100:.0f}%."
         return session
