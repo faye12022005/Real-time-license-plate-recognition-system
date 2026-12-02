@@ -364,6 +364,23 @@ def connection(database: Optional[str] = None) -> Iterator[Any]:
         conn.close()
 
 
+def _seed_default_admin(cursor: Any) -> None:
+    """Create the configured initial administrator without overwriting users."""
+    cursor.execute("SELECT 1 FROM `users` WHERE `username` = %s", (DEFAULT_ADMIN_USERNAME,))
+    if cursor.fetchone() is not None:
+        return
+    from src.auth.jwt import get_password_hash
+
+    now = datetime.now(timezone.utc).isoformat()
+    cursor.execute(
+        "INSERT INTO `users` "
+        "(`id`, `username`, `email`, `full_name`, `password_hash`, `role`, `is_active`, `created_at`, `updated_at`) "
+        "VALUES (%s, %s, %s, %s, %s, 'ADMIN', 1, %s, %s)",
+        (f"USR-{uuid.uuid4().hex[:12]}", DEFAULT_ADMIN_USERNAME, DEFAULT_ADMIN_EMAIL,
+         "Administrator", get_password_hash(DEFAULT_ADMIN_PASSWORD), now, now),
+    )
+
+
 def init_db(database: Optional[str] = None) -> None:
     """Create the database, tables and indexes if they do not exist."""
     name = _validate_database_name(database or MYSQL_DATABASE)

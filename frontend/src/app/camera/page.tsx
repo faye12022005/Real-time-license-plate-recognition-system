@@ -44,6 +44,9 @@ import {
   startCamera,
   stopCamera,
   syncActiveCameras,
+  startManagedCamera,
+  stopManagedCamera,
+  attachCamera,
   updateLiveCameraConfig,
   type CameraDevice,
   type CameraPlateRecord,
@@ -107,6 +110,7 @@ export default function CameraPage() {
   const [scanning, setScanning] = useState(false);
   const [scanError, setScanError] = useState<string | null>(null);
   const [selectedCameras, setSelectedCameras] = useState<string[]>([]);
+  const [focusedCameraId, setFocusedCameraId] = useState<string | null>(null);
 
   // Quản lý Modals & Popups
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -154,8 +158,14 @@ export default function CameraPage() {
           type: (c.source || "").toLowerCase().startsWith("http") ? "http" : "rtsp",
         }));
 
-        const localSources = new Set(localList.map((device) => device.source));
-        const combined = [...localList, ...configuredList.filter((device) => !localSources.has(device.source))];
+        const configuredSources = new Set(configuredList.map((device) => device.source));
+        const combined = [
+          ...configuredList.map((device) => ({
+            ...localList.find((local) => local.source === device.source),
+            ...device,
+          })),
+          ...localList.filter((device) => !configuredSources.has(device.source)),
+        ];
         setDevices(combined);
         setOsCameraNames(payload.os_names || []);
       } catch (err) {
@@ -204,6 +214,8 @@ export default function CameraPage() {
         setSelectedCameras(
           runningSessions.map((item) => item.source_raw || String(item.source))
         );
+      } else {
+        setSelectedCameras([]);
       }
     } catch {
       setBackendOnline(false);
@@ -230,6 +242,7 @@ export default function CameraPage() {
   // Khởi tạo
   useEffect(() => {
     setCameraSettings(loadCameraSettings());
+    setFocusedCameraId(new URLSearchParams(window.location.search).get("camera"));
     void scanCameras(false);
     void refreshStatus();
     void refreshRecords();
@@ -251,20 +264,27 @@ export default function CameraPage() {
     };
   }, [scanCameras, refreshStatus]);
 
-  // Polling chu kỳ 1.5s khi camera đang chạy
+  // Poll both active and idle views to reflect controls on the surveillance page.
   const isRunning =
     active ||
     sessions.length > 0 ||
     (session ? !TERMINAL_STATUSES.has(session.status) : false);
 
   useEffect(() => {
-    if (!isRunning) return;
     const interval = setInterval(() => {
+      if (document.visibilityState !== "visible" || busy) return;
       void refreshStatus();
       void refreshRecords();
     }, 1500);
     return () => clearInterval(interval);
-  }, [isRunning, refreshStatus, refreshRecords]);
+  }, [busy, refreshStatus, refreshRecords]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible" && !busy) void scanCameras(false);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [busy, scanCameras]);
 
   // HÀM QUAN TRỌNG: TÍCH VÀO CAMERA NÀO BẬT LIỀN CAMERA ĐÓ TỨC THÌ
   const toggleCamera = async (sourceOrIndex: string) => {
@@ -303,34 +323,20 @@ export default function CameraPage() {
     setBusy(true);
     setError(null);
     try {
-      if (nextSelected.length === 0) {
-        // Tắt hết camera
-        await stopCamera();
-        setActive(false);
-        setSessions([]);
-        setSession(null);
-        setDevices((prev) => prev.map((d) => ({ ...d, in_use: false })));
+      if (isChecked) {
+        if (targetDevice?.id && targetDevice.is_configured) {
+          await stopManagedCamera(targetDevice.id);
+        } else {
+          const targetSession = sessions.find((item) => (item.source_raw || String(item.source)) === key);
+          if (targetSession) await stopCamera(targetSession.id);
+        }
+      } else if (targetDevice?.id && targetDevice.is_configured) {
+        await startManagedCamera(targetDevice.id, cameraSettings);
       } else {
-        // Bật ngay lập tức danh sách camera đã chọn
-        const res = await syncActiveCameras({
-          ...cameraSettings,
-          sources: nextSelected,
-          reconnect_attempts: 10,
-        });
-        setActive(true);
-        setSession(res.session);
-        setSessions(res.sessions && res.sessions.length > 0 ? res.sessions : res.session ? [res.session] : []);
-        setStreamKey((v) => v + 1);
-        setDevices((prev) =>
-          prev.map((device) => {
-            const devKey = String(device.source || device.index);
-            return {
-              ...device,
-              in_use: nextSelected.includes(devKey),
-            };
-          })
-        );
+        await attachCamera({ ...cameraSettings, source: key, reconnect_attempts: 10 });
       }
+      await refreshStatus();
+      void scanCameras(false);
     } catch (err) {
       // Không giữ lại trạng thái "đã bật" nếu backend từ chối hoặc mất kết nối.
       setSelectedCameras(previousSelected);
@@ -473,6 +479,8 @@ export default function CameraPage() {
     if (session) return [session];
     return [];
   }, [sessions, session]);
+  const focusedCamera = devices.find((device) => device.id === focusedCameraId);
+  const focusedIsRunning = runningSessions.some((item) => item.camera_id === focusedCameraId);
 
   return (
     <div className="flex h-[100dvh] min-h-0 flex-col overflow-hidden pb-2">
@@ -594,7 +602,7 @@ export default function CameraPage() {
                               <input
                                 type="checkbox"
                                 checked={checked}
-                                disabled={isPaused}
+                                disabled={isPaused || busy}
                                 onChange={() => void toggleCamera(devKey)}
                                 className="w-3.5 h-3.5 rounded accent-primary cursor-pointer shrink-0 disabled:cursor-not-allowed"
                               />
@@ -610,7 +618,7 @@ export default function CameraPage() {
                                   </span>
                                 </div>
                                 <p className="text-[10px] text-content-muted font-mono truncate">
-                                  {devKey}
+                                  {device.camera_type ? `${device.camera_type === "ENTRY" ? "Làn vào" : device.camera_type === "EXIT" ? "Làn ra" : "Hai chiều"} · ${device.location || devKey}` : devKey}
                                 </p>
                               </div>
                             </div>
@@ -723,6 +731,21 @@ export default function CameraPage() {
       )}
 
       {/* 2. GIAO DIỆN CHÍNH: 2 Cột (Màn hình Camera + Màn hình Biển số xe vừa mới quét được) */}
+      {focusedCamera && (
+        <div className="mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-primary-border bg-primary-light px-4 py-2 text-xs text-content-primary">
+          <span className="font-semibold">{focusedCamera.name} · {focusedCamera.camera_type === "ENTRY" ? "Làn vào" : focusedCamera.camera_type === "EXIT" ? "Làn ra" : "Hai chiều"} · {focusedCamera.location}</span>
+          {!focusedIsRunning && (
+            <button
+              type="button"
+              disabled={busy || focusedCamera.is_active === 0}
+              onClick={() => void toggleCamera(String(focusedCamera.source))}
+              className="rounded-lg bg-primary px-3 py-1.5 font-bold text-white disabled:opacity-50"
+            >
+              {focusedCamera.is_active === 0 ? "Camera đang tạm dừng" : "Bật camera này"}
+            </button>
+          )}
+        </div>
+      )}
       <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-[minmax(0,2fr)_minmax(0,1fr)] gap-4 overflow-hidden pt-3 pb-2 xl:grid-cols-12 xl:grid-rows-1">
         {/* CỘT TRÁI: MÀN HÌNH CAMERA ĐỘC LẬP TỪNG Ô */}
         <section aria-label="Khung camera trực tiếp" className="relative min-h-0 min-w-0 overflow-hidden rounded-2xl border border-border bg-slate-950 shadow-lg xl:col-span-8 2xl:col-span-9">

@@ -136,8 +136,10 @@ export interface ParkingCamera {
   updated_at: string;
   /** Có phiên AI đang chạy cho camera này hay không. */
   in_use?: boolean;
-  /** starting | running | stopping — chỉ có khi camera đang chạy AI. */
+  /** Trạng thái phiên AI gần nhất của camera. */
   runtime_status?: string | null;
+  runtime_session_id?: string | null;
+  runtime_error?: string | null;
 }
 
 export interface CameraConnectionResult {

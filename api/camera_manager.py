@@ -20,6 +20,8 @@ from config import settings
 from src.models import PlateRecord, ProcessingResult
 from src.utils.logger import get_logger
 from src.utils.source import camera_label, parse_camera_source, redact_source
+from src.utils.camera_store import load_saved_cameras
+from api.parking_lane import parking_source_key
 
 LOGGER = get_logger(__name__)
 TERMINAL_STATES = {"stopped", "completed", "failed"}
@@ -59,6 +61,7 @@ class CameraSession:
         self.finished_at: float | None = None
         self.result: Optional[ProcessingResult] = None
         self._parking_lane: dict | None = None
+        self.camera_profile: dict = {}
         self.replay = CameraReplay()
 
         self.latest_jpeg: bytes | None = None
@@ -253,6 +256,9 @@ class CameraSession:
             "source": redact_source(self.source),
             "source_raw": self.source_str,
             "label": self.label,
+            "camera_id": self.camera_profile.get("id"),
+            "camera_type": self.camera_profile.get("camera_type"),
+            "location": self.camera_profile.get("location"),
             "status": status,
             "error": self.error,
             "started_at": datetime.fromtimestamp(
@@ -302,6 +308,7 @@ class CameraManager:
     """Manages active live camera sessions (single or multiple) for the dashboard."""
 
     def __init__(self) -> None:
+        self._operations = threading.RLock()
         self._lock = threading.Lock()
         self._sessions: dict[str, CameraSession] = {}
         self._primary_id: str | None = None
@@ -309,8 +316,9 @@ class CameraManager:
     @property
     def current(self) -> CameraSession | None:
         with self._lock:
-            if self._primary_id and self._primary_id in self._sessions:
-                return self._sessions[self._primary_id]
+            primary = self._sessions.get(self._primary_id or "")
+            if primary and primary.status not in TERMINAL_STATES:
+                return primary
             for s in self._sessions.values():
                 if s.status not in TERMINAL_STATES:
                     return s
@@ -321,7 +329,7 @@ class CameraManager:
             if key in self._sessions:
                 return self._sessions[key]
             for s in self._sessions.values():
-                if str(s.source) == str(key) or getattr(s, "source_str", "") == str(key):
+                if parking_source_key(s.source_str) == parking_source_key(key):
                     return s
             return None
 
@@ -337,14 +345,68 @@ class CameraManager:
         return self.start_many([options])[0]
 
     def start_many(self, options_list: list[CameraStartOptions]) -> list[CameraSession]:
+        with self._operations:
+            return self._start_many(options_list)
+
+    def _bind_profile(self, session: CameraSession, cameras: list[dict]) -> None:
+        matches = [
+            camera for camera in cameras
+            if parking_source_key(camera["source"]) == parking_source_key(session.source_str)
+        ]
+        if len(matches) == 1:
+            session.camera_profile = dict(matches[0])
+            session.label = matches[0]["name"]
+            session.options.camera_name = session.label
+
+    def ensure_source(self, options: CameraStartOptions) -> CameraSession:
+        """Start one source without replacing other cameras or its existing replay."""
+        with self._operations:
+            source = parking_source_key(options.source)
+            for session in self.active_sessions():
+                if parking_source_key(session.source_str) == source:
+                    if session.status == "stopping":
+                        raise ValueError("Camera đang dừng. Vui lòng đợi rồi bật lại.")
+                    return session
+            if len(self.active_sessions()) >= 4:
+                raise ValueError("Chỉ có thể bật tối đa 4 camera cùng lúc.")
+            session = CameraSession(replace(options, source=source))
+            self._bind_profile(session, load_saved_cameras())
+            with self._lock:
+                self._sessions[session.id] = session
+                self._primary_id = session.id
+            session.start()
+            return session
+
+    def reconcile_camera(self, camera: dict, previous: dict | None = None) -> None:
+        """Refresh names immediately and stop changed/disabled profiles."""
+        with self._operations:
+            source = parking_source_key(camera.get("source") or camera.get("rtsp_url") or "")
+            old_source = parking_source_key((previous or {}).get("source") or (previous or {}).get("rtsp_url") or source)
+            changed_lane = previous is not None and any(
+                previous.get(key) != camera.get(key)
+                for key in ("camera_type", "parking_enabled", "two_way_entry_sign")
+            )
+            for session in self.active_sessions():
+                if parking_source_key(session.source_str) != old_source:
+                    continue
+                if not camera.get("is_active") or source != old_source or changed_lane:
+                    session.stop(wait=True, timeout=5)
+                else:
+                    self._bind_profile(session, [camera])
+
+    def _start_many(self, options_list: list[CameraStartOptions]) -> list[CameraSession]:
         self.stop_all(wait=True, timeout=5.0)
+        profiles = load_saved_cameras()
 
         started: list[CameraSession] = []
         with self._lock:
             self._sessions.clear()
             self._primary_id = None
-            for opt in options_list:
+            unique_options = {parking_source_key(opt.source): opt for opt in options_list}
+            for source, opt in unique_options.items():
+                opt = replace(opt, source=source)
                 session = CameraSession(opt)
+                self._bind_profile(session, profiles)
                 self._sessions[session.id] = session
                 if self._primary_id is None:
                     self._primary_id = session.id
@@ -358,8 +420,17 @@ class CameraManager:
     def sync_sources(
         self, sources: list[str], options_template: CameraStartOptions
     ) -> list[CameraSession]:
+        with self._operations:
+            return self._sync_sources(sources, options_template)
+
+    def _sync_sources(
+        self, sources: list[str], options_template: CameraStartOptions
+    ) -> list[CameraSession]:
         """Dynamically sync running camera sessions with selected sources."""
-        clean_sources = [str(s).strip() for s in sources if str(s).strip()]
+        clean_sources = list(dict.fromkeys(parking_source_key(s) for s in sources if str(s).strip()))
+        if len(clean_sources) > 4:
+            raise ValueError("Chỉ có thể bật tối đa 4 camera cùng lúc.")
+        profiles = load_saved_cameras()
         target_set = set(clean_sources)
 
         new_sessions: list[CameraSession] = []
@@ -368,7 +439,7 @@ class CameraManager:
             to_remove = [
                 sid
                 for sid, s in self._sessions.items()
-                if s.source_str not in target_set
+                if parking_source_key(s.source_str) not in target_set
                 or s.status in TERMINAL_STATES
             ]
             for sid in to_remove:
@@ -377,7 +448,7 @@ class CameraManager:
 
             # 2. Existing active sources
             existing_sources = {
-                s.source_str
+                parking_source_key(s.source_str)
                 for s in self._sessions.values()
                 if s.status not in TERMINAL_STATES
             }
@@ -386,6 +457,7 @@ class CameraManager:
             for src in clean_sources:
                 if src not in existing_sources:
                     session = CameraSession(replace(options_template, source=src))
+                    self._bind_profile(session, profiles)
                     self._sessions[session.id] = session
                     new_sessions.append(session)
 
@@ -409,6 +481,10 @@ class CameraManager:
         return {"ok": True, "updated_sessions": len(sessions)}
 
     def stop(self, session_id: str | None = None) -> CameraSession | None:
+        with self._operations:
+            return self._stop(session_id)
+
+    def _stop(self, session_id: str | None = None) -> CameraSession | None:
         if session_id is None:
             stopped = self.stop_all()
             return stopped[0] if stopped else None
@@ -420,6 +496,10 @@ class CameraManager:
         return session
 
     def stop_all(self, wait: bool = True, timeout: float = 5.0) -> list[CameraSession]:
+        with self._operations:
+            return self._stop_all(wait, timeout)
+
+    def _stop_all(self, wait: bool, timeout: float) -> list[CameraSession]:
         with self._lock:
             sessions = list(self._sessions.values())
         for session in sessions:

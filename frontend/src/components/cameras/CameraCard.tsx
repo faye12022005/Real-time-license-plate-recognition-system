@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import {
   ArrowLeftRight,
   Camera,
@@ -33,6 +34,7 @@ interface CameraCardProps {
   onEdit: () => void;
   onDelete: () => void;
   onToggleActive: () => void;
+  onToggleStream: () => void;
 }
 
 const TYPE_CONFIG: Record<
@@ -77,12 +79,13 @@ export function CameraCard({
   onEdit,
   onDelete,
   onToggleActive,
+  onToggleStream,
 }: CameraCardProps) {
   const type = TYPE_CONFIG[camera.camera_type] || TYPE_CONFIG.ENTRY;
   const TypeIcon = type.icon;
   const isActive = camera.is_active === 1;
   const isTesting = test?.status === "testing";
-  const isRunning = Boolean(camera.in_use) || camera.runtime_status === "running";
+  const isRunning = camera.runtime_status === "running";
   const isStarting = camera.runtime_status === "starting";
   const connectionStatus = test?.status;
 
@@ -100,6 +103,12 @@ export function CameraCard({
           className: "bg-amber-50 text-amber-700 border-amber-200",
           iconClassName: "animate-spin",
         }
+      : camera.runtime_status === "failed"
+        ? { label: "Lỗi luồng AI", icon: XCircle, className: "bg-red-50 text-red-700 border-red-200", iconClassName: "" }
+      : camera.runtime_status === "stopping"
+        ? { label: "Đang dừng AI", icon: Loader2, className: "bg-amber-50 text-amber-700 border-amber-200", iconClassName: "animate-spin" }
+      : camera.runtime_status === "stopped" || camera.runtime_status === "completed"
+        ? { label: "Đã dừng AI", icon: Radio, className: "bg-slate-100 text-slate-600 border-slate-200", iconClassName: "" }
       : connectionStatus === "success"
         ? {
             label: "Đã kết nối",
@@ -250,6 +259,7 @@ export function CameraCard({
       </dl>
 
       {/* Test result */}
+      {camera.runtime_error && <p role="status" className="mt-3 text-[11px] text-status-error">{camera.runtime_error}</p>}
       {test && test.status !== "testing" && (
         <div
           role="status"
@@ -269,11 +279,27 @@ export function CameraCard({
       )}
 
       {/* Actions */}
+      <div className="mt-auto grid grid-cols-2 gap-2 pt-4">
+        <button
+          type="button"
+          disabled={busy || (!isActive && !camera.in_use) || camera.runtime_status === "stopping"}
+          onClick={onToggleStream}
+          className="inline-flex h-9 items-center justify-center rounded-lg border border-primary-border bg-primary-light px-3 text-[11px] font-bold text-primary hover:bg-primary hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          {busy ? "Đang cập nhật…" : camera.runtime_status === "stopping" ? "Đang dừng…" : camera.in_use ? "Dừng luồng AI" : "Bật luồng AI"}
+        </button>
+        <Link
+          href={`/camera?camera=${encodeURIComponent(camera.id)}`}
+          className="inline-flex h-9 items-center justify-center rounded-lg border border-border bg-surface px-3 text-[11px] font-bold text-content-primary hover:bg-surface-muted"
+        >
+          Xem trực tiếp
+        </Link>
+      </div>
       <div className="mt-auto pt-4 flex items-center gap-2">
         <button
           type="button"
           onClick={onTest}
-          disabled={busy || isTesting || isRunning}
+          disabled={busy || isTesting || Boolean(camera.in_use)}
           title={
             isRunning
               ? "Camera đang chạy AI. Dừng phiên trực tiếp trước khi kiểm tra lại."

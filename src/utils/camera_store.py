@@ -41,7 +41,7 @@ def normalize_stream_url(url: str) -> str:
     if not clean:
         return ""
     if clean.isdigit():
-        return clean
+        return str(int(clean))
 
     # If starts with IP and port without scheme, prepend http://
     import re

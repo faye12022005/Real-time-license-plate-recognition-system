@@ -13,8 +13,10 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { API_BASE_URL, alprApi } from "@/lib/api";
+import { apiClient, alprApi } from "@/lib/api";
 import type { TestStreamResult } from "@/lib/cameraApi";
+import { startManagedCamera, stopManagedCamera } from "@/lib/cameraApi";
+import { loadCameraSettings } from "@/lib/cameraSettings";
 import { CameraInput, CameraType, ParkingCamera } from "@/types";
 import { CameraCard, CameraTestState } from "@/components/cameras/CameraCard";
 import { CameraFormModal } from "@/components/cameras/CameraFormModal";
@@ -51,6 +53,8 @@ function toPayload(camera: ParkingCamera, overrides?: Partial<CameraInput>): Cam
 }
 
 function getErrorMessage(error: unknown, fallback: string): string {
+  const detail = (error as { response?: { data?: { detail?: unknown } } })?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
   if (error instanceof Error && error.message) return error.message;
   return fallback;
 }
@@ -67,6 +71,7 @@ export default function CamerasPage() {
   const [previewNonce, setPreviewNonce] = useState(0);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [tests, setTests] = useState<Record<string, CameraTestState>>({});
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -87,6 +92,30 @@ export default function CamerasPage() {
       if (!silent) setLoading(false);
     }
   }, []);
+
+  useEffect(() => {
+    if (!previewTarget) return;
+    const controller = new AbortController();
+    let objectUrl: string | undefined;
+    setPreviewUrl(null);
+    setPreviewLoading(true);
+    void apiClient.get<Blob>(`/parking/cameras/${encodeURIComponent(previewTarget.id)}/snapshot`, {
+      responseType: "blob", signal: controller.signal, params: { t: previewNonce },
+    }).then((response) => {
+      if (controller.signal.aborted) return;
+      objectUrl = URL.createObjectURL(response.data);
+      setPreviewUrl(objectUrl);
+    }).catch((error) => {
+      if (!controller.signal.aborted) {
+        setPreviewLoading(false);
+        setPreviewError(getErrorMessage(error, "Không lấy được ảnh từ camera."));
+      }
+    });
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [previewTarget, previewNonce]);
 
   useEffect(() => {
     void loadCameras();
@@ -215,6 +244,19 @@ export default function CamerasPage() {
         type: "error",
         message: getErrorMessage(error, "Không thể thay đổi trạng thái camera."),
       });
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleToggleStream = async (camera: ParkingCamera) => {
+    setBusyId(camera.id);
+    try {
+      if (camera.in_use) await stopManagedCamera(camera.id);
+      else await startManagedCamera(camera.id, loadCameraSettings());
+      await loadCameras({ silent: true });
+    } catch (error) {
+      setNotice({ type: "error", message: getErrorMessage(error, "Không cập nhật được luồng camera.") });
     } finally {
       setBusyId(null);
     }
@@ -465,6 +507,7 @@ export default function CamerasPage() {
                 onEdit={() => openEditForm(camera)}
                 onDelete={() => setDeleteTarget(camera)}
                 onToggleActive={() => handleToggleActive(camera)}
+                onToggleStream={() => void handleToggleStream(camera)}
               />
             ))}
           </div>
@@ -572,9 +615,9 @@ export default function CamerasPage() {
                     </div>
                   )}
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img
+                  {previewUrl && <img
                     key={previewNonce}
-                    src={`${API_BASE_URL}/parking/cameras/${encodeURIComponent(previewTarget.id)}/snapshot?t=${previewNonce}`}
+                    src={previewUrl}
                     alt={`Ảnh chụp từ ${previewTarget.name}`}
                     className={`w-full max-h-[70vh] object-contain transition-opacity ${
                       previewLoading ? "opacity-0" : "opacity-100"
@@ -586,7 +629,7 @@ export default function CamerasPage() {
                         "Backend không trả về được khung hình. Kiểm tra RTSP URL, nguồn điện camera và kết nối mạng."
                       );
                     }}
-                  />
+                  />}
                 </>
               )}
             </div>

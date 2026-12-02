@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 
 from api.camera_recordings import get_camera_recording
 from api.parking_lane import parking_source_key
+from api.camera_manager import CameraStartOptions
+from api.routes.camera import SyncCamerasRequest, manager as camera_manager
 from config.settings import PARKING_DIR
 from src.auth.dependencies import get_current_user, get_optional_user, require_guard_or_admin
 from src.database.repository import (
@@ -42,7 +44,7 @@ from src.utils.camera_store import (
     test_stream_connection,
 )
 from src.utils.plate_validator import format_vietnamese_plate, normalize_plate
-from src.utils.source import is_camera_source
+from src.utils.source import is_camera_source, parse_camera_source
 
 router = APIRouter(prefix="/parking")
 
@@ -97,7 +99,7 @@ def _camera_source(record: Optional[dict]) -> str:
     return str((record or {}).get("rtsp_url") or (record or {}).get("source") or "").strip()
 
 
-def _runtime_camera_status() -> dict[str, str]:
+def _runtime_camera_status() -> dict[str, dict]:
     """Map normalized camera source to its current live-AI session status."""
     try:
         # Imported lazily to avoid a module-level route circular import.
@@ -105,18 +107,16 @@ def _runtime_camera_status() -> dict[str, str]:
     except Exception:
         return {}
 
-    statuses: dict[str, str] = {}
+    statuses: dict[str, dict] = {}
     try:
         for session in manager.list_sessions():
             status = str(getattr(session, "status", "") or "")
-            if status in {"stopped", "completed", "failed"}:
-                continue
             for key in (getattr(session, "source", None), getattr(session, "source_str", None)):
                 if key is None:
                     continue
                 source = normalize_stream_url(str(key))
                 if source:
-                    statuses[source] = status
+                    statuses[source] = {"status": status, "session_id": session.id, "error": session.error}
     except Exception:
         pass
     return statuses
@@ -133,14 +133,17 @@ def get_all_cameras(
     cameras = []
     for camera in load_saved_cameras():
         source = _camera_source(camera)
-        runtime_status = runtime.get(normalize_stream_url(source))
+        runtime_info = runtime.get(normalize_stream_url(source), {})
+        runtime_status = runtime_info.get("status")
         cameras.append(
             {
                 **camera,
                 "rtsp_url": source,
                 "parking_enabled": int(bool(camera.get("parking_enabled"))),
-                "in_use": runtime_status is not None,
+                "in_use": runtime_status in {"starting", "running", "stopping"},
                 "runtime_status": runtime_status,
+                "runtime_session_id": runtime_info.get("session_id"),
+                "runtime_error": runtime_info.get("error"),
             }
         )
 
@@ -260,7 +263,47 @@ def create_or_update_camera(
     saved["created_at"] = record.get("created_at") or saved.get("created_at")
     saved["updated_at"] = record.get("updated_at") or saved.get("updated_at")
     saved["connection"] = test_result
+    camera_manager.reconcile_camera(record, previous)
     return saved
+
+
+def _managed_camera(camera_id: str) -> dict:
+    camera = next((item for item in load_saved_cameras() if item["id"] == camera_id), None)
+    if camera is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy camera.")
+    return camera
+
+
+@router.post("/cameras/{camera_id}/start")
+def start_managed_camera(
+    camera_id: str,
+    payload: SyncCamerasRequest,
+    current_user=Depends(require_guard_or_admin),
+):
+    camera = _managed_camera(camera_id)
+    if not camera["is_active"]:
+        raise HTTPException(status_code=409, detail="Camera đang tạm dừng trong cấu hình.")
+    source = parking_source_key(_camera_source(camera))
+    from api.routes.camera import preview_manager
+
+    parsed = parse_camera_source(source)
+    if isinstance(parsed, int):
+        preview_manager.stop(parsed, wait=True)
+    options = payload.model_dump(exclude={"sources", "camera_name"})
+    try:
+        session = camera_manager.ensure_source(CameraStartOptions(
+            source=source, camera_name=camera["name"], **options,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return session.to_dict()
+
+
+@router.post("/cameras/{camera_id}/stop")
+def stop_managed_camera(camera_id: str, current_user=Depends(require_guard_or_admin)):
+    camera = _managed_camera(camera_id)
+    camera_manager.reconcile_camera({**camera, "is_active": 0}, camera)
+    return {"ok": True}
 
 
 @router.delete("/cameras/{camera_id}")
@@ -269,6 +312,8 @@ def remove_camera(
     current_user=Depends(require_guard_or_admin),
 ):
     """Xóa camera khỏi cả MySQL và bản mirror JSON dùng cho Camera trực tiếp."""
+    camera = _managed_camera(camera_id)
+    camera_manager.reconcile_camera({**camera, "is_active": 0}, camera)
     success = remove_saved_camera(camera_id)
     if not success:
         raise HTTPException(status_code=404, detail="Không tìm thấy camera để xóa")
@@ -309,11 +354,14 @@ def get_camera_snapshot(
     current_user=Depends(get_current_user),
 ):
     """Chụp 1 khung hình JPEG trực tiếp từ Camera để xem trước trên giao diện."""
-    camera = get_camera(camera_id)
-    if not camera:
-        raise HTTPException(status_code=404, detail="Camera không tồn tại")
+    camera = _managed_camera(camera_id)
+    for session in camera_manager.active_sessions():
+        if parking_source_key(session.source_str) == parking_source_key(_camera_source(camera)):
+            if not session.latest_jpeg:
+                raise HTTPException(status_code=503, detail="Camera đang khởi động, chưa có khung hình.")
+            return Response(content=session.latest_jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
-    frame = connector.capture_frame_from_camera(camera["rtsp_url"])
+    frame = connector.capture_frame_from_camera(_camera_source(camera))
     if frame is None:
         raise HTTPException(
             status_code=503,

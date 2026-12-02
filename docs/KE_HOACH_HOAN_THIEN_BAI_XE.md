@@ -5,6 +5,7 @@ Phạm vi hiện tại gồm nhận diện, truy vết biển số, camera theo 
 ## Đã triển khai
 
 - Camera theo làn, kiểm tra kết nối, nhận diện trực tiếp, vẽ khung và số biển. Camera hai chiều dùng quỹ đạo tâm biển số và hướng vào được cấu hình.
+- Quản lý camera và Camera trực tiếp dùng chung nguồn, tên, làn và phiên AI. Bật/dừng riêng từng camera, mở đúng camera qua nút Xem trực tiếp và dùng khung AI hiện có để xem trước. Đổi nguồn, làn hoặc trạng thái kích hoạt sẽ dừng phiên liên quan để áp dụng cấu hình ở lần bật tiếp theo.
 - Tua HLS từ đầu phiên, tự phát tiếp sau khi đổi mốc và quay về trực tiếp. Video camera lưu riêng với video tải lên.
 - Ghi lượt vào, ghép lượt ra chính xác, chờ xác nhận và đối chiếu ảnh/video.
 - Hàng chờ ngoại lệ, sửa biển kèm lý do, báo cáo, bàn giao ca và CSV.
@@ -18,7 +19,6 @@ Phạm vi hiện tại gồm nhận diện, truy vết biển số, camera theo 
 | --- | --- | --- |
 | P0 | Tự phục hồi camera mất tín hiệu, tự bật camera được chọn khi khởi động lại, tôn trọng dừng chủ động | Hai camera thật chạy trọn ca, phục hồi sau ngắt mạng và khởi động lại |
 | P0 | Giữ video qua khởi động lại, cấu hình ổ lưu, hạn mức và dọn theo phiên | Lượt xe mở đúng bằng chứng sau khôi phục và dọn video cũ |
-| P0 | Giám sát theo làn từ trang quản lý, dùng lại phiên đang chạy | Mở, dừng và xem lại đúng camera |
 | P1 | Đo hiệu năng camera và tua trên máy triển khai | Đo FPS, khung rớt, thời gian phát, CPU/RAM và dung lượng qua một ca |
 | P1 | Thử ngoại lệ và bàn giao ca với dữ liệu thực | Đối chiếu số lượt, thu phí, lý do sửa và bằng chứng giữa hai ca |
 | P2 | Driver barie và cổng thanh toán theo thiết bị được chọn | Xác nhận thiết bị, xử lý timeout, chống thao tác lặp và đối soát |

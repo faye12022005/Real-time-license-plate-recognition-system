@@ -1,5 +1,6 @@
 import type { PlateRecord } from "@/types";
 import { BACKEND_ORIGIN } from "./endpoints";
+import { apiClient } from "./api";
 
 const API_ORIGIN =
   process.env.NEXT_PUBLIC_API_ORIGIN || BACKEND_ORIGIN;
@@ -30,6 +31,9 @@ export interface CameraSession {
   source: string;
   source_raw?: string;
   label: string;
+  camera_id?: string | null;
+  camera_type?: "ENTRY" | "EXIT" | "TWO_WAY" | null;
+  location?: string | null;
   status: "starting" | "running" | "stopping" | "stopped" | "completed" | "failed";
   error: string | null;
   started_at: string;
@@ -81,6 +85,24 @@ export interface CameraDevice {
   /** 1 = đang bật trong Camera giám sát, 0 = tạm dừng. */
   is_active?: number;
   parking_enabled?: number;
+  camera_type?: "ENTRY" | "EXIT" | "TWO_WAY";
+  location?: string;
+}
+
+export async function startManagedCamera(cameraId: string, settings: StartCameraPayload): Promise<CameraSession> {
+  const response = await apiClient.post<CameraSession>(`/parking/cameras/${encodeURIComponent(cameraId)}/start`, settings);
+  return response.data;
+}
+
+export async function stopManagedCamera(cameraId: string): Promise<void> {
+  await apiClient.post(`/parking/cameras/${encodeURIComponent(cameraId)}/stop`);
+}
+
+export async function attachCamera(settings: StartCameraPayload): Promise<CameraSession> {
+  const response = await fetch(`${CAMERA_BASE}/attach`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
+  });
+  return parseResponse<CameraSession>(response);
 }
 
 export interface CameraDiscoveryResponse {

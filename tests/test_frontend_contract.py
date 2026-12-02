@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.app import create_app
-from api.camera_manager import CameraSession, CameraStartOptions
+from api.camera_manager import CameraManager, CameraSession, CameraStartOptions
 from api import video_manager as manager_module
 from api.routes import videos, plates, analytics, parking
 from config import settings
@@ -121,6 +121,79 @@ def test_camera_crud_filters(context):
     assert len(client.get("/api/v1/parking/cameras?camera_type=ENTRY&is_active=1").json()) == 1
     assert client.get("/api/v1/parking/cameras?is_active=0").json() == []
     assert client.delete(f"/api/v1/parking/cameras/{camera['id']}").status_code == 200
+
+
+def test_surveillance_and_live_pages_share_camera_sessions(context, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from api.routes import camera as live
+
+    client, _ = context
+    manager = CameraManager()
+    monkeypatch.setattr(live, "manager", manager)
+    monkeypatch.setattr(parking, "camera_manager", manager)
+    monkeypatch.setattr(parking, "test_stream_connection", lambda *args, **kwargs: {
+        "connected": True, "message": "Test stream",
+    })
+    monkeypatch.setattr(live.preview_manager, "stop", lambda *args, **kwargs: None)
+    opened = []
+
+    def start(session):
+        session.status = "running"
+        session.latest_jpeg = b"shared-ai-frame"
+        opened.append(session.id)
+
+    monkeypatch.setattr(CameraSession, "start", start)
+    monkeypatch.setattr(CameraSession, "stop", lambda session, **kwargs: setattr(session, "status", "stopped"))
+    profiles = []
+    for index, direction in enumerate(("ENTRY", "EXIT")):
+        response = client.post("/api/v1/parking/cameras", json={
+            "id": f"shared-{index}", "name": f"Gate {index}", "camera_type": direction,
+            "rtsp_url": "00" if index == 0 else "1", "location": f"Lane {index}",
+            "is_active": 1,
+        })
+        assert response.status_code == 200, response.text
+        profiles.append(response.json())
+
+    start_url = "/api/v1/parking/cameras/shared-0/start"
+    first = client.post(start_url, json={}).json()
+    assert client.post(start_url, json={}).json()["id"] == first["id"]
+    second = client.post("/api/v1/parking/cameras/shared-1/start", json={}).json()
+    assert client.post("/api/cameras/attach", json={"source": "00"}).json()["id"] == first["id"]
+    assert len(opened) == 2
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        same = list(executor.map(lambda _: manager.ensure_source(CameraStartOptions(source="00")).id, range(2)))
+    assert same == [first["id"], first["id"]]
+    state = client.get("/api/cameras/status").json()
+    assert {item["camera_id"] for item in state["sessions"]} == {"shared-0", "shared-1"}
+    assert {item["label"] for item in state["sessions"]} == {"Gate 0", "Gate 1"}
+    snapshot = client.get("/api/v1/parking/cameras/shared-0/snapshot")
+    assert snapshot.content == b"shared-ai-frame"
+
+    renamed = {**profiles[0], "name": "Renamed entrance"}
+    assert client.post("/api/v1/parking/cameras", json=renamed).status_code == 200
+    assert manager.get(first["id"]).label == "Renamed entrance"
+    assert manager.get(first["id"]).status == "running"
+    assert len(opened) == 2
+    assert client.post("/api/v1/parking/cameras/shared-0/stop").status_code == 200
+    assert manager.get(second["id"]).status == "running"
+
+    response = client.post("/api/cameras/sync", json={"sources": ["00", "0", "1"]})
+    assert response.status_code == 200, response.text
+    assert len(manager.active_sessions()) == 2
+    assert manager.get(second["id"]).status == "running"
+    assert len(opened) == 3
+    assert client.post("/api/v1/parking/cameras", json={**renamed, "is_active": 0}).status_code == 200
+    assert client.post(start_url, json={}).status_code == 409
+    assert client.post("/api/cameras/attach", json={"source": "00"}).status_code == 409
+    assert client.post("/api/cameras/sync", json={"sources": ["00", "1"]}).status_code == 409
+    assert client.delete("/api/cameras/configured/shared-1").json()["ok"]
+    assert manager.get(second["id"]).status == "stopped"
+    assert {item["id"] for item in client.get("/api/v1/parking/cameras").json()} == {"shared-0"}
+    assert client.post("/api/v1/parking/cameras", json={**renamed, "rtsp_url": "2", "is_active": 1}).status_code == 200
+    changed = client.post(start_url, json={}).json()
+    assert changed["source_raw"] == "2" and changed["camera_id"] == "shared-0"
+    assert client.post("/api/v1/parking/cameras", json={**renamed, "rtsp_url": "3", "is_active": 1}).status_code == 200
+    assert manager.get(changed["id"]).status == "stopped"
 
 
 def test_checkin_checkout_contract_and_websocket(context, monkeypatch):

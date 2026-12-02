@@ -34,6 +34,7 @@ from src.utils.camera_store import (
     test_stream_connection,
 )
 from src.utils.source import parse_camera_source
+from api.parking_lane import parking_source_key
 
 router = APIRouter(prefix="/api/cameras", tags=["Cameras"])
 manager = CameraManager()
@@ -125,11 +126,11 @@ def _ensure_sources_active(sources: list[str]) -> None:
 
     paused: dict | None = None
     for source in sources:
-        normalized = normalize_stream_url(str(source))
+        normalized = parking_source_key(source)
         matches = [
             item
             for item in configured
-            if normalize_stream_url(str(item.get("source") or item.get("rtsp_url") or ""))
+            if parking_source_key(str(item.get("source") or item.get("rtsp_url") or ""))
             == normalized
         ]
         if matches and all(int(item.get("is_active", 1) or 0) == 0 for item in matches):
@@ -237,6 +238,7 @@ def discover_cameras(
                 "available": c_active == 1,
                 "is_active": c_active,
                 "parking_enabled": int(bool(c.get("parking_enabled"))),
+                "two_way_entry_sign": c.get("two_way_entry_sign"),
                 "in_use": c_src in active_sources,
                 "type": "http" if c_src.lower().startswith("http") else "rtsp",
             }
@@ -362,6 +364,22 @@ def stop_camera(session_id: str | None = None) -> dict:
     return {"ok": True, "session": session.to_dict() if session else None}
 
 
+@router.post("/attach", summary="Bật một nguồn camera và giữ các luồng khác")
+def attach_camera(request: StartCameraRequest) -> dict:
+    _ensure_sources_active([request.source])
+    source = parking_source_key(request.source)
+    parsed = parse_camera_source(source)
+    if isinstance(parsed, int):
+        preview_manager.stop(parsed, wait=True)
+    try:
+        session = manager.ensure_source(CameraStartOptions(
+            **request.model_dump(exclude={"sources", "source"}), source=source,
+        ))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    return session.to_dict()
+
+
 @router.post("/sync", summary="Đồng bộ bật/tắt camera ngay khi tích chọn")
 def sync_cameras(request: SyncCamerasRequest) -> dict:
     _ensure_sources_active(request.sources)
@@ -387,7 +405,10 @@ def sync_cameras(request: SyncCamerasRequest) -> dict:
         ocr_mode=request.ocr_mode,
         stride=request.stride,
     )
-    sessions = manager.sync_sources(request.sources, options)
+    try:
+        sessions = manager.sync_sources(request.sources, options)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
     primary = manager.current
     return {
         "ok": True,
@@ -410,6 +431,9 @@ def update_camera_config(request: UpdateConfigRequest) -> dict:
 def camera_status() -> dict:
     active_sessions = manager.active_sessions()
     all_sessions = manager.list_sessions()
+    profiles = load_saved_cameras()
+    for session in all_sessions:
+        manager._bind_profile(session, profiles)
     active = len(active_sessions) > 0
     primary = manager.current
     return {
@@ -546,5 +570,8 @@ def add_configured_camera_endpoint(payload: ConfiguredCameraCreate) -> dict:
 
 @router.delete("/configured/{camera_id}", summary="Xóa camera đã lưu")
 def delete_configured_camera_endpoint(camera_id: str) -> dict:
+    profile = next((camera for camera in load_saved_cameras() if camera["id"] == camera_id), None)
+    if profile:
+        manager.reconcile_camera({**profile, "is_active": 0}, profile)
     success = remove_camera(camera_id)
     return {"ok": success}
